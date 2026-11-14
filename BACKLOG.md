@@ -57,4 +57,5 @@
 
 - [ ] Yes/No 承認のアプリ化（上の「sbx-approval-notify を Mac アプリ化する」）
 - [ ] スキルの整備（`CLAUDE.md` の内容をスキルに移すかを含めて決める）
-- [ ] git 管理する（このフォルダは今 git リポジトリになっていない）
+- [x] git 管理する（ローカル）。2026-11-14 に `git init` して最初のコミットを作成済み。作者は `local <local@localhost>`
+- [ ] リモートに push する。先に、トークンの権限を絞って渡せるかを確認する（「調査」の AWS・GitLab の項目。GitHub に push する場合も同じ確認をする）
