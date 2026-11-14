@@ -1,0 +1,12 @@
+# スクリプトが実行時に書き出すファイル（サンドボックス名・ルール ID・接続先などの環境の情報を含む）
+sbx-approvals.log
+sbx-policy.txt
+.sbx-policy.*
+sbx-approval.log
+nohup.out
+
+# 調査で作ったファイル
+approval_now.json
+
+# macOS
+.DS_Store
