@@ -10,3 +10,6 @@ approval_now.json
 
 # macOS
 .DS_Store
+
+# 会話の記録の書き出し（サンドボックス名・メールアドレスなどを含む）
+conversation-export/
