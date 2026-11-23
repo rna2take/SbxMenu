@@ -39,7 +39,7 @@ enum McpServer {
 
         case "tools/list":
             reply(id, ["tools": [[
-                "name": "policy_status",
+                "name": "sbxmenu_policy_status",
                 "description": "このサンドボックス（\(sandbox)）に適用されているポリシーの一覧を返す。許可されている宛先を知りたいときに使う。ほかのサンドボックスの情報は、返さない。",
                 "inputSchema": ["type": "object", "properties": [String: Any]()],
             ] as [String: Any]]])
@@ -47,7 +47,7 @@ enum McpServer {
         case "tools/call":
             let params = message["params"] as? [String: Any]
             let name = params?["name"] as? String
-            if name == "policy_status" {
+            if name == "sbxmenu_policy_status" {
                 let result = Shell.run("sbx policy ls \(Shell.quote(sandbox)) --wide")
                 let text = result.status == 0
                     ? result.output
