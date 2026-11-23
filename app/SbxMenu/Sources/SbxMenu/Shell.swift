@@ -8,14 +8,20 @@ struct CommandResult {
 
 enum Shell {
     // ログインシェル経由で実行する。メニューバーのアプリは PATH が少ないため、
-    // ターミナルと同じ PATH（sbx の場所）を使えるようにする
-    static func run(_ command: String) -> CommandResult {
+    // ターミナルと同じ PATH（sbx や aws の場所）を使えるようにする。
+    //
+    // input を渡すと、標準入力に書く（鍵などを、コマンドの引数に書かずに渡すため）。
+    // 渡さないときは、標準入力を空にする。MCP サーバーとして動いているときに、
+    // 子プロセスが、ゲートウェイからのメッセージ（親の標準入力）を、読んでしまわないようにするため
+    static func run(_ command: String, input: String? = nil) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-l", "-c", command]
 
+        let inputPipe = Pipe()
         let outputPipe = Pipe()
         let errorPipe = Pipe()
+        process.standardInput = (input != nil) ? inputPipe : FileHandle.nullDevice
         process.standardOutput = outputPipe
         process.standardError = errorPipe
 
@@ -23,6 +29,11 @@ enum Shell {
             try process.run()
         } catch {
             return CommandResult(status: -1, output: "", error: "\(error)")
+        }
+
+        if let input = input {
+            try? inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            try? inputPipe.fileHandleForWriting.close()
         }
 
         let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
