@@ -23,6 +23,26 @@ swift build -c release
 
 ターミナルから起動した場合は、ターミナルを閉じるとアプリも終わる。
 
+## MCP サーバーとしての使い方（状況の問い合わせ）
+
+同じ実行ファイルを、`--mcp --sandbox <名前>` を付けて起動すると、メニューバーのアプリではなく、MCP サーバー（標準入出力）として動く。sbx の MCP ゲートウェイが起動する。
+
+- ツールは1つ: `policy_status`（引数なし）。起動時に渡した名前のサンドボックスに適用されているポリシーを、`sbx policy ls <名前> --wide` で取って返す
+- ツールに、サンドボックスの名前を受け取る引数は、付けていない。Claude が、別のサンドボックスを指定できないようにするため。見せる範囲は、起動時の `--sandbox` だけで決まる
+
+サンドボックスごとに、別名で登録して、そのサンドボックスにだけ付ける（`app/SbxMenu` の中で実行する）。
+
+```
+sbx mcp add status-<名前> --command "$PWD/.build/release/SbxMenu" --args "--mcp,--sandbox,<名前>"
+sbx mcp load status-<名前> --sandbox <名前>
+```
+
+- `--args` は、カンマ区切りで、1つの値にまとめる（公式ドキュメントの例に従った書き方）
+- 登録の名前、`--args` の最後、`--sandbox` の後ろには、同じサンドボックスの名前を書く。ずれると、別のサンドボックスの情報を返す
+- 消すとき: `sbx mcp unload status-<名前> --sandbox <名前>`、`sbx mcp rm status-<名前>`
+
+MCP のメッセージの形（`initialize`、`tools/list`、`tools/call`）は、MCP の公式仕様（2025-06-18 版）と照らして確認した。
+
 ## 動作確認の状況
 
 2026-11-23 に、Mac で確認した（macOS、`swift build -c release`）。
@@ -33,7 +53,14 @@ swift build -c release
 - 「許可」: そのホスト（`example.org:443`）に、通信できるようになった（HTTP 200）
 - `sbx` がサインインしていないとき: メニューバーに `sbx ⚠` が出た（エラーは `error: not signed in to Docker`）。`sbx login` でサインインすると、直った
 
+MCP サーバー（2026-11-23、`sbx-gitlab-test` と `claude-sbx-sandbox` の2つで確認）:
+
+- `policy_status` が、ゲートウェイ経由で呼べた
+- 返ったのは、そのサンドボックスの分だけだった。`APPLIES TO` の列は、`all`（全サンドボックス共通）と、`sandbox:<そのサンドボックス名>` だけで、もう一方のサンドボックスの行は、出なかった
+
 未確認:
+
+- 付けていないサーバーが、そのサンドボックスの Claude から見えないこと（`sbx inspect` に MCP の項目がなく、確認できなかった。ツールの一覧では、確認していない）
 
 - 承認待ちが複数、同時に出たとき
 - 答えずにウィンドウを閉じたとき（承認待ちが残り、ウィンドウは出し直されない想定）
