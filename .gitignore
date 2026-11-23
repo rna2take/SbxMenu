@@ -13,3 +13,6 @@ approval_now.json
 
 # 会話の記録の書き出し（サンドボックス名・メールアドレスなどを含む）
 conversation-export/
+
+# Swift のビルド成果物
+app/SbxMenu/.build/
