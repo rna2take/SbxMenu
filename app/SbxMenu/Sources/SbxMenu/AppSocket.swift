@@ -1,0 +1,150 @@
+import Foundation
+
+// MCP サーバー（橋渡し。サンドボックスごとに別のプロセス）と、メニューバーのアプリの、通信口。
+// Mac の中だけの、ソケット（Unix ドメインソケット）で、1 行 1 メッセージの JSON をやり取りする。
+//
+//   場所: ~/Library/Application Support/SbxMenu/app.sock
+//   権限: 所有者（このユーザー）だけが、読み書きできる（0600）
+//
+// 橋渡し → アプリ（1 行）:
+//   {"sandbox": "<名前>", "message": <MCP の JSON-RPC メッセージ>}
+//   {"hello": true}                           （アプリが動いているかの確認）
+// アプリ → 橋渡し（1 行）:
+//   {"response": <JSON-RPC の返事>}           （通知には、response がない）
+//   {"appStart": <アプリの起動時刻>}           （hello への返事）
+enum LocalSocket {
+    static var path: String {
+        Config.directory.appendingPathComponent("app.sock").path
+    }
+
+    // 切れたソケットへの書き込みで、プロセスが落ちないようにする
+    static func ignoreSigpipe() {
+        signal(SIGPIPE, SIG_IGN)
+    }
+
+    private static func address(_ path: String) -> sockaddr_un? {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8CString)   // 末尾の NUL を含む
+        let capacity = MemoryLayout.size(ofValue: addr.sun_path)
+        guard bytes.count <= capacity else { return nil }
+        withUnsafeMutablePointer(to: &addr.sun_path) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { destination in
+                for (index, byte) in bytes.enumerated() { destination[index] = byte }
+            }
+        }
+        return addr
+    }
+
+    private static func withSockaddr<T>(_ addr: inout sockaddr_un, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T {
+        withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                body($0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+    }
+
+    // アプリ側: 待ち受けを始める。失敗したら nil
+    static func makeListener() -> Int32? {
+        try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
+        guard var addr = address(path) else { return nil }
+        unlink(path)   // 前回の、残りを消す
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        let bound = withSockaddr(&addr) { Darwin.bind(fd, $0, $1) }
+        guard bound == 0 else { close(fd); return nil }
+        chmod(path, 0o600)
+        guard Darwin.listen(fd, 16) == 0 else { close(fd); return nil }
+        return fd
+    }
+
+    // 橋渡し側: アプリに、つなぐ。アプリが動いていなければ nil
+    static func connectToApp() -> Int32? {
+        guard var addr = address(path) else { return nil }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        let result = withSockaddr(&addr) { Darwin.connect(fd, $0, $1) }
+        guard result == 0 else { close(fd); return nil }
+        return fd
+    }
+
+    // 1 行（改行まで）を読む。つながりが切れたときは、nil
+    static func readLine(_ fd: Int32) -> String? {
+        var data = Data()
+        var byte: UInt8 = 0
+        while true {
+            let count = read(fd, &byte, 1)
+            if count <= 0 { return data.isEmpty ? nil : String(data: data, encoding: .utf8) }
+            if byte == 10 { return String(data: data, encoding: .utf8) }
+            data.append(byte)
+        }
+    }
+
+    static func writeLine(_ fd: Int32, _ text: String) -> Bool {
+        let bytes = Array((text + "\n").utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let count = bytes[offset...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            if count <= 0 { return false }
+            offset += count
+        }
+        return true
+    }
+
+    static func jsonLine(_ object: [String: Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func parse(_ line: String) -> [String: Any]? {
+        guard let data = line.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+}
+
+// アプリ側の、待ち受け。つながりごとに、別のスレッドで、1 件を処理する
+// （承認を待つ間も、ほかの呼び出しを、止めないため）
+final class AppSocketServer {
+    // アプリが、起動した時刻。橋渡しが、アプリの再起動に、気づくために使う
+    static let startedAt = Date().timeIntervalSince1970
+
+    func start() {
+        LocalSocket.ignoreSigpipe()
+        guard let listener = LocalSocket.makeListener() else {
+            NSLog("SbxMenu: ソケットを開けませんでした（\(LocalSocket.path)）")
+            return
+        }
+        DispatchQueue.global().async {
+            while true {
+                let client = accept(listener, nil, nil)
+                if client < 0 {
+                    if errno == EINTR || errno == ECONNABORTED { continue }
+                    break
+                }
+                DispatchQueue.global().async { AppSocketServer.serve(client) }
+            }
+        }
+    }
+
+    private static func serve(_ fd: Int32) {
+        defer { close(fd) }
+        guard let line = LocalSocket.readLine(fd), let envelope = LocalSocket.parse(line) else { return }
+
+        var out: [String: Any] = [:]
+        if envelope["hello"] != nil {
+            out["appStart"] = startedAt
+        } else if
+            let sandbox = envelope["sandbox"] as? String,
+            let message = envelope["message"] as? [String: Any]
+        {
+            if let response = McpHandler.respond(to: message, sandbox: sandbox) {
+                out["response"] = response
+            }
+        } else {
+            return
+        }
+        if let text = LocalSocket.jsonLine(out) {
+            _ = LocalSocket.writeLine(fd, text)
+        }
+    }
+}

@@ -1,41 +1,35 @@
 import Foundation
 
-// Claude からの、「AWS の認証情報を頼む」を、見張る。
+// Claude からの、「AWS の認証情報を頼む」を、受ける（MCP の処理から、submit で渡される）。
 // 頼みが来たら、承認ウィンドウを出す（「常に許可」済みなら、出さずに許可する）。
 // 許可されたら、鍵を発行して、サンドボックスに書き込み、そのあとで、Claude に返事をする
 final class AwsRequestMonitor {
     private let grants: GrantManager
-    private var timer: Timer?
 
     // 以下の状態は、メインスレッドだけで読み書きする
-    private var handledIds: Set<String> = []
     private var windows: [String: AwsApprovalWindowController] = [:]
+    private var completions: [String: (AwsResponse) -> Void] = [:]
 
     init(grants: GrantManager) {
         self.grants = grants
     }
 
-    func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.tick()
+    // 頼みを受けて、ウィンドウを出す（「常に許可」済みなら、出さずに許可する）。答えが決まったら、completion を呼ぶ
+    func submit(_ request: AwsRequest, completion: @escaping (AwsResponse) -> Void) {
+        completions[request.id] = completion
+        handle(request)
+    }
+
+    // 頼みの取り下げ（Claude の側が、待ちきれずに諦めたとき）。ウィンドウだけを閉じる
+    func cancel(id: String) {
+        completions.removeValue(forKey: id)
+        if let controller = windows.removeValue(forKey: id) {
+            controller.closeBecauseResolvedElsewhere()
         }
     }
 
-    private func tick() {
-        let requests = RequestQueue.pendingRequests()
-        let currentIds = Set(requests.map { $0.id })
-
-        // 取り下げられた頼みの、ウィンドウを閉じる
-        handledIds = handledIds.intersection(currentIds)
-        for (id, controller) in windows where !currentIds.contains(id) {
-            controller.closeBecauseResolvedElsewhere()
-            windows.removeValue(forKey: id)
-        }
-
-        for request in requests where !handledIds.contains(request.id) {
-            handledIds.insert(request.id)
-            handle(request)
-        }
+    private func complete(_ id: String, _ response: AwsResponse) {
+        completions.removeValue(forKey: id)?(response)
     }
 
     private func handle(_ request: AwsRequest) {
@@ -98,18 +92,18 @@ final class AwsRequestMonitor {
                     + "このサンドボックスの環境変数 AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN が設定されました。"
                     + "次に実行する Bash コマンドから、AWS CLI と SDK で使えます。"
                     + "期限の前に、自動で更新されます。鍵の値は、ここには返しません。"
-                RequestQueue.respond(
-                    id: request.id,
-                    response: AwsResponse(allowed: true, message: ResponseText.withNote(message, note: note))
+                self.complete(
+                    request.id,
+                    AwsResponse(allowed: true, message: ResponseText.withNote(message, note: note))
                 )
             }
         }
     }
 
     private func deny(_ request: AwsRequest, _ reason: String, note: String = "") {
-        RequestQueue.respond(
-            id: request.id,
-            response: AwsResponse(allowed: false, message: ResponseText.withNote(reason, note: note))
+        complete(
+            request.id,
+            AwsResponse(allowed: false, message: ResponseText.withNote(reason, note: note))
         )
     }
 }

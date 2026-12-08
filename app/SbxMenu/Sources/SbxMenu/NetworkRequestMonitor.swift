@@ -1,40 +1,30 @@
 import Foundation
 
-// Claude からの、「通信の許可を頼む」を、見張る。
+// Claude からの、「通信の許可を頼む」を、受ける（MCP の処理から、submit で渡される）。
 // 頼みが来たら、承認ウィンドウを出す。許可されたら、sbx に、許可のルールを足して、
 // そのあとで、Claude に返事をする。ユーザーが書いたメッセージは、返事に、付ける
 final class NetworkRequestMonitor {
     private let grants: NetworkGrantManager
-    private var timer: Timer?
 
     // 以下の状態は、メインスレッドだけで読み書きする
-    private var handledIds: Set<String> = []
     private var windows: [String: NetworkApprovalWindowController] = [:]
+    private var completions: [String: (AwsResponse) -> Void] = [:]
 
     init(grants: NetworkGrantManager) {
         self.grants = grants
     }
 
-    func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
+    // 頼みを受けて、ウィンドウを出す。答えが決まったら、completion を呼ぶ
+    func submit(_ request: NetworkRequest, completion: @escaping (AwsResponse) -> Void) {
+        completions[request.id] = completion
+        handle(request)
     }
 
-    private func tick() {
-        let requests = RequestQueue.pendingNetworkRequests()
-        let currentIds = Set(requests.map { $0.id })
-
-        // 取り下げられた頼みの、ウィンドウを閉じる
-        handledIds = handledIds.intersection(currentIds)
-        for (id, controller) in windows where !currentIds.contains(id) {
+    // 頼みの取り下げ（Claude の側が、待ちきれずに諦めたとき）。ウィンドウだけを閉じる
+    func cancel(id: String) {
+        completions.removeValue(forKey: id)
+        if let controller = windows.removeValue(forKey: id) {
             controller.closeBecauseResolvedElsewhere()
-            windows.removeValue(forKey: id)
-        }
-
-        for request in requests where !handledIds.contains(request.id) {
-            handledIds.insert(request.id)
-            handle(request)
         }
     }
 
@@ -65,10 +55,8 @@ final class NetworkRequestMonitor {
     }
 
     private func respond(_ request: NetworkRequest, allowed: Bool, _ message: String, note: String) {
-        RequestQueue.respond(
-            id: request.id,
-            response: AwsResponse(allowed: allowed, message: ResponseText.withNote(message, note: note))
-        )
+        let response = AwsResponse(allowed: allowed, message: ResponseText.withNote(message, note: note))
+        completions.removeValue(forKey: request.id)?(response)
     }
 }
 

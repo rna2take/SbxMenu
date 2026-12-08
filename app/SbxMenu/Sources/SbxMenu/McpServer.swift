@@ -1,374 +1,152 @@
 import Foundation
 
-// MCP サーバー（標準入出力。1 行 1 メッセージの JSON-RPC）
+// MCP サーバー（橋渡し）。標準入出力で、1 行 1 メッセージの JSON-RPC を話す。
 //
 // `SbxMenu --mcp --sandbox <名前>` で起動する。sbx の MCP ゲートウェイが、Mac 上で起動して、
-// そのサンドボックスの Claude に、ツールを見せる。
+// そのサンドボックスの Claude と、つなぐ。
 //
-// 他のサンドボックスの情報を見せない、他のサンドボックスの権限を頼めないための作り:
-//   - 対象のサンドボックスは、起動時の引数（--sandbox）だけで決める
-//   - ツールは、サンドボックスの名前を、引数に取らない（Claude が、別のサンドボックスを指定できないようにする）
+// このプロセスは、機能を持たない。受け取ったメッセージを、サンドボックスの名前を付けて、
+// メニューバーのアプリに、ソケットで渡し、返ってきた返事を、そのまま返すだけ。
+// ツールの一覧、説明文、各ツールの処理は、アプリ側（McpHandler）にある。
+// そのため、機能を変えたときは、アプリを再起動するだけでよく、この橋渡しの、付け直しは要らない。
+//
+// サンドボックスの名前は、起動時の引数（--sandbox）だけで決まる。Claude は、指定も、変更もできない。
 enum McpServer {
-    static let policyTool = "sbxmenu_policy_status"
-    static let pendingTool = "sbxmenu_list_pending_network"
-    static let awsTool = "sbxmenu_request_aws_credentials"
-    static let networkTool = "sbxmenu_request_network_access"
+    // 標準出力への書き込みを、直列にする（返事と、別スレッドからの通知が、混ざらないように）
+    private static let outputLock = NSLock()
 
-    // 承認を待つ時間。Claude の側が、先に諦めないよう、長すぎない時間にする
-    static let approvalTimeout: TimeInterval = 100
+    // アプリが動いているかの見張りの状態
+    private static let stateLock = NSLock()
+    private static var appIsDown = false
+    private static var lastAppStart: Double?
 
     static func run(sandbox: String) {
+        LocalSocket.ignoreSigpipe()
+        startWatching()
+
         while let line = readLine() {
-            guard
-                !line.isEmpty,
-                let data = line.data(using: .utf8),
-                let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
-            handle(message, sandbox: sandbox)
+            guard !line.isEmpty, let message = LocalSocket.parse(line) else { continue }
+            if let reply = forward(message, sandbox: sandbox) {
+                switch reply {
+                case .response(let response):
+                    if let response = response { send(response) }
+                case .appDown:
+                    setAppDown(true)
+                    if let response = fallback(for: message) { send(response) }
+                }
+            }
         }
     }
 
-    private static func handle(_ message: [String: Any], sandbox: String) {
-        guard let method = message["method"] as? String else { return }   // 応答は読み飛ばす
-        let id = message["id"]                                            // 通知には id がない
+    // MARK: - アプリに渡す
 
+    private enum Forwarded {
+        case response([String: Any]?)   // nil は、通知（返事なし）
+        case appDown
+    }
+
+    private static func forward(_ message: [String: Any], sandbox: String) -> Forwarded? {
+        guard let fd = LocalSocket.connectToApp() else { return .appDown }
+        defer { close(fd) }
+
+        guard
+            let text = LocalSocket.jsonLine(["sandbox": sandbox, "message": message]),
+            LocalSocket.writeLine(fd, text),
+            let line = LocalSocket.readLine(fd),
+            let envelope = LocalSocket.parse(line)
+        else { return .appDown }
+
+        setAppDown(false)
+        return .response(envelope["response"] as? [String: Any])
+    }
+
+    // MARK: - アプリが動いていないときの、代わりの返事
+
+    private static let downText = "Mac のメニューバーのアプリ（SbxMenu）が、動いていません。ユーザーに、アプリの起動を頼んでください。起動すると、このサーバーの機能が、使えるようになります。"
+
+    private static func fallback(for message: [String: Any]) -> [String: Any]? {
+        guard let method = message["method"] as? String, let id = message["id"] else { return nil }
+
+        let result: [String: Any]
         switch method {
         case "initialize":
             let params = message["params"] as? [String: Any]
-            let version = params?["protocolVersion"] as? String ?? "2024-11-05"
-            reply(id, [
-                "protocolVersion": version,
-                "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "sbx-status", "version": "0.2.0"],
-                "instructions": instructions(sandbox: sandbox),
-            ])
-
+            result = [
+                "protocolVersion": params?["protocolVersion"] as? String ?? "2024-11-05",
+                "capabilities": ["tools": ["listChanged": true]],
+                "serverInfo": ["name": "sbx-status", "version": "0.3.0"],
+                "instructions": downText,
+            ]
         case "ping":
-            reply(id, [String: Any]())
-
+            result = [:]
         case "tools/list":
-            reply(id, ["tools": tools(sandbox: sandbox)])
-
+            result = ["tools": [[String: Any]]()]
         case "tools/call":
-            let params = message["params"] as? [String: Any]
-            let name = params?["name"] as? String
-            let arguments = params?["arguments"] as? [String: Any] ?? [:]
-            switch name {
-            case policyTool:
-                callPolicyStatus(id, sandbox: sandbox)
-            case pendingTool:
-                callListPendingNetwork(id, sandbox: sandbox)
-            case awsTool:
-                callRequestAwsCredentials(id, sandbox: sandbox, arguments: arguments)
-            case networkTool:
-                callRequestNetworkAccess(id, sandbox: sandbox, arguments: arguments)
-            default:
-                replyError(id, code: -32602, message: "未知のツールです: \(name ?? "(なし)")")
-            }
-
+            result = ["content": [["type": "text", "text": downText]], "isError": true]
         default:
-            // 通知（id なし）には、返事をしない
-            if id != nil {
-                replyError(id, code: -32601, message: "未対応のメソッドです: \(method)")
-            }
+            return ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "未対応のメソッドです: \(method)"]]
         }
+        return ["jsonrpc": "2.0", "id": id, "result": result]
     }
 
-    // MARK: - サーバーの説明（instructions）
+    // MARK: - アプリの見張り
     //
-    // Claude Code は、セッションの開始時に、この説明を読む（上限 4,096 文字）。
-    // 「いつ、このサーバーのツールを使うか」を、背景つきで、Claude に伝えるためのもの。
-    // 存在するツールだけを案内する（まだ作っていないツールは、書かない）
+    // アプリが、止まっていた状態から戻ったとき、または、再起動されたとき（機能が、変わったかもしれない）に、
+    // Claude に、ツールの一覧が変わったことを、知らせる（tools/list_changed）
 
-    private static func instructions(sandbox: String) -> String {
-        """
-        このサーバーは、Docker Sandboxes（sbx）のサンドボックス「\(sandbox)」のために、登録された MCP サーバーです。Mac 上のアプリ（SbxMenu）が動かしています。
-        あなたは、そのサンドボックスの中で動いている可能性があります（このサーバーは、確認できません）。
-
-        【外への通信】
-        サンドボックスの中では、許可されていない宛先への通信は、ブロックされます。HTTP 403 と、「Approval required for <ホスト>:<ポート>」で返ることがあります。
-        - 通信が失敗したとき、または、ブロックされているか分からないときは、\(pendingTool) で、このサンドボックスの承認待ちを、確認する。載っている宛先は、ブロックされている。
-        - ブロックされていたら、\(networkTool) で、その通信を、頼む。複数あれば、まとめて、1回で頼む。ユーザーが、Mac のアプリの画面で、許可（時間を選ぶ）か拒否を決める。許可されたら、もう一度、実行する。
-        - 頼む範囲は、できるだけ狭くする。ホスト:ポートに加えて、HTTP のメソッドとパスで、狭められる（例: GET /repos/org/project/**）。ドメインのワイルドカード（*.example.com）は、本当に必要なときだけ使う。
-        - ユーザーが、メッセージを、書くことがある。返事に、含まれるので、読んで、従う。
-        - 今、このサンドボックスで許可されている宛先を知りたいときは、\(policyTool) を呼ぶ。
-        - 拒否された、または、答えがなかったときは、ユーザーの承認なしに、別のホストを試すなどの回避は、しない。ユーザーに、確認する。
-
-        【AWS を使うとき】
-        AWS CLI や SDK で、AWS を使う前に、\(awsTool) を呼べる。Mac のアプリで、ユーザーが、許可か拒否を決める。
-        - 許可されると、このサンドボックスの環境変数（AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN）に、一時的な鍵が設定される。次に実行する Bash コマンドから使える。
-        - 鍵の値を、表示したり、ファイルや会話に書き出したりしない。
-        - 拒否された、または、答えがなかったときは、別の方法で、鍵を取ろうとしない。ユーザーに、確認する。
-        - 付与には、時間の上限がある。時間が過ぎると、環境変数は消える。続けて使うときは、もう一度、呼ぶ。
-        - AWS の宛先（sts、s3 など）への通信も、ブロックされることがある。その場合は、上の、外への通信の手順に従う。
-        """
+    private static func setAppDown(_ down: Bool) {
+        stateLock.lock()
+        appIsDown = down
+        stateLock.unlock()
     }
 
-    // MARK: - ツールの一覧
-
-    private static func tools(sandbox: String) -> [[String: Any]] {
-        let roleNames = ((try? Config.load())?.roles.map { $0.name }) ?? []
-
-        let policy: [String: Any] = [
-            "name": policyTool,
-            "description": "このサンドボックス（\(sandbox)）に適用されているポリシーの一覧を返す。許可されている宛先を知りたいときに使う。ほかのサンドボックスの情報は、返さない。",
-            "inputSchema": ["type": "object", "properties": [String: Any]()],
-        ]
-
-        let aws: [String: Any] = [
-            "name": awsTool,
-            "description": "このサンドボックス（\(sandbox)）で、AWS CLI や SDK を使うための、一時的な認証情報を頼む。Mac のアプリの画面で、ユーザーが、許可か拒否を決める。許可されると、このサンドボックスの環境変数（AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN）が設定され、次に実行する Bash コマンドから使える。鍵の値は、返さない。期限の前に、自動で更新される。AWS を使う前に、まず、これを呼ぶ。使えるロール: \(roleNames.joined(separator: "、"))",
-            "inputSchema": [
-                "type": "object",
-                "properties": [
-                    "role": [
-                        "type": "string",
-                        "description": "ロールの名前",
-                        "enum": roleNames,
-                    ] as [String: Any],
-                ] as [String: Any],
-                "required": ["role"],
-            ] as [String: Any],
-        ]
-
-        let pending: [String: Any] = [
-            "name": pendingTool,
-            "description": "このサンドボックス（\(sandbox)）の、通信の承認待ちの一覧を返す。通信が、失敗したとき、または、ブロックされているか分からないときに、呼ぶ。載っている宛先は、ブロックされていて、ユーザーの承認を待っている。拒否されたものは、一覧から消える（もう一度、実行すれば、また載る）。ほかのサンドボックスの分は、返さない。",
-            "inputSchema": ["type": "object", "properties": [String: Any]()],
-        ]
-
-        let network: [String: Any] = [
-            "name": networkTool,
-            "description": "このサンドボックス（\(sandbox)）から、外への通信が、ブロックされたときに、その通信を、許可してほしいと、頼む。Mac のアプリの画面で、ユーザーが、許可（時間を選ぶ）か拒否を決め、メッセージを、書くことがある。許可の範囲は、ホスト:ポートを基本に、ドメインのワイルドカード（*.example.com は 1 階層、**.example.com は何階層でも）と、HTTP のメソッドとパスで、狭められる。できるだけ、狭い範囲で、頼む。複数は、まとめて、1回で、頼む（ウィンドウは、1つ）。許可されたら、もう一度、実行する。",
-            "inputSchema": [
-                "type": "object",
-                "properties": [
-                    "targets": [
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 10,
-                        "description": "頼む通信の一覧",
-                        "items": [
-                            "type": "object",
-                            "properties": [
-                                "host": [
-                                    "type": "string",
-                                    "description": "ホスト、または、ホスト:ポート（ポートを省略すると 443）。例: registry.npmjs.org、api.github.com:443、*.example.com",
-                                ] as [String: Any],
-                                "method": [
-                                    "type": "string",
-                                    "description": "HTTP のメソッド（GET、POST、PUT、PATCH、DELETE、HEAD、OPTIONS、ANY）。省略すると、指定なし",
-                                ] as [String: Any],
-                                "path": [
-                                    "type": "string",
-                                    "description": "HTTP のパス（/ で始める）。* は 1 階層、** は何階層でも。例: /v1/**、/repos/org/project/**。省略すると、指定なし",
-                                ] as [String: Any],
-                            ] as [String: Any],
-                            "required": ["host"],
-                        ] as [String: Any],
-                    ] as [String: Any],
-                ] as [String: Any],
-                "required": ["targets"],
-            ] as [String: Any],
-        ]
-
-        return [pending, network, policy, aws]
-    }
-
-    // MARK: - ツールの実行
-
-    private static func callPolicyStatus(_ id: Any?, sandbox: String) {
-        let result = Shell.run("sbx policy ls \(Shell.quote(sandbox)) --wide")
-        let text = result.status == 0
-            ? result.output
-            : SbxLogin.claudeText(result.error, fallback: "sbx policy ls に失敗しました: \(result.error)")
-        replyText(id, text, isError: result.status != 0)
-    }
-
-    // このサンドボックスの、通信の承認待ちだけを返す（ほかのサンドボックスの分は、返さない）
-    private static func callListPendingNetwork(_ id: Any?, sandbox: String) {
-        let result = Shell.run("sbx policy approval ls --json")
-        guard result.status == 0 else {
-            let reason = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
-            replyText(id, SbxLogin.claudeText(reason, fallback: "sbx policy approval ls に失敗しました: \(reason)"), isError: true)
-            return
-        }
-
-        let approvals: [Approval]
-        do {
-            approvals = try Approval.parseList(result.output).filter { $0.sandboxName == sandbox }
-        } catch {
-            replyText(id, "承認待ちの一覧を読めませんでした: \(error)", isError: true)
-            return
-        }
-
-        if approvals.isEmpty {
-            replyText(id, "このサンドボックス（\(sandbox)）の、通信の承認待ちは、ありません。", isError: false)
-            return
-        }
-
-        var lines = ["このサンドボックス（\(sandbox)）の、通信の承認待ち: \(approvals.count) 件"]
-        for approval in approvals {
-            let detail = approval.detail.replacingOccurrences(of: "\n", with: " / ")
-            lines.append("- \(approval.title)（\(detail)）")
-        }
-        lines.append("承認は、ユーザーが、Mac のアプリの画面で行う。承認されたあとで、もう一度、実行する。")
-        replyText(id, lines.joined(separator: "\n"), isError: false)
-    }
-
-    // 宛先の形を、確認して、ポートを補う。
-    //   - 「ホスト」「ホスト:ポート」、または、先頭が「*.」「**.」のワイルドカード
-    //   - ワイルドカードは、ドメインが、2 階層以上のときだけ（**.com や、全ホストは、受け付けない）
-    private static func normalizeHost(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces).lowercased()
-        let pattern = "^(\\*{1,2}\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$"
-        guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return nil }
-
-        var name = trimmed
-        var port: String?
-        if let colon = trimmed.lastIndex(of: ":") {
-            name = String(trimmed[..<colon])
-            let portText = String(trimmed[trimmed.index(after: colon)...])
-            guard let number = Int(portText), (1...65535).contains(number) else { return nil }
-            port = portText
-        }
-
-        if name.hasPrefix("*") {
-            let domain = name.drop(while: { $0 == "*" }).dropFirst()   // 先頭の「*.」「**.」を除く
-            guard domain.contains(".") else { return nil }               // 「**.com」のような、広すぎるものは、不可
-        }
-        return name + ":" + (port ?? "443")
-    }
-
-    private static let allowedMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ANY"]
-
-    private static func normalizeMethod(_ text: String) -> String? {
-        let upper = text.trimmingCharacters(in: .whitespaces).uppercased()
-        return allowedMethods.contains(upper) ? upper : nil
-    }
-
-    // パスは、/ で始まり、使える文字だけで、できていること
-    private static func isValidPath(_ text: String) -> Bool {
-        text.range(of: "^/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$", options: .regularExpression) != nil
-    }
-
-    // 引数から、頼む通信の一覧を、作る。形が、正しくないときは、理由を、返す
-    private static func parseTargets(_ arguments: [String: Any]) -> (targets: [NetworkTarget], error: String?) {
-        var raw: [[String: Any]] = []
-        if let list = arguments["targets"] as? [[String: Any]] {
-            raw = list
-        } else if let hosts = arguments["hosts"] as? [String] {
-            raw = hosts.map { ["host": $0] }   // 古い形（hosts だけ）も、受け付ける
-        }
-        guard !raw.isEmpty else { return ([], "targets に、頼む通信の一覧を、指定してください") }
-        guard raw.count <= 10 else { return ([], "一度に頼める通信は、10 個までです") }
-
-        var targets: [NetworkTarget] = []
-        for item in raw {
-            guard let hostText = item["host"] as? String, let host = normalizeHost(hostText) else {
-                return ([], "host の形が、正しくありません: \(item["host"] ?? "(なし)")（「ホスト」「ホスト:ポート」、または、*.example.com の形。全ホストや、**.com のような、広すぎるものは、使えません）")
+    private static func startWatching() {
+        let thread = Thread {
+            while true {
+                Thread.sleep(forTimeInterval: 5)
+                checkApp()
             }
+        }
+        thread.start()
+    }
 
-            var method: String?
-            if let methodText = item["method"] as? String, !methodText.isEmpty {
-                guard let normalized = normalizeMethod(methodText) else {
-                    return ([], "method が、正しくありません: \(methodText)（GET、POST、PUT、PATCH、DELETE、HEAD、OPTIONS、ANY のどれか）")
-                }
-                method = normalized
+    private static func checkApp() {
+        var started: Double?
+        if
+            let fd = LocalSocket.connectToApp(),
+            LocalSocket.writeLine(fd, "{\"hello\":true}")
+        {
+            if let line = LocalSocket.readLine(fd), let envelope = LocalSocket.parse(line) {
+                started = envelope["appStart"] as? Double
             }
-
-            var path: String?
-            if let pathText = item["path"] as? String, !pathText.isEmpty {
-                guard isValidPath(pathText) else {
-                    return ([], "path が、正しくありません: \(pathText)（/ で始めて、使える文字は、英数字と、._~!$&'()*+,;=:@%/- です）")
-                }
-                path = pathText
-            }
-
-            let target = NetworkTarget(host: host, method: method, path: path)
-            if !targets.contains(where: { $0.label == target.label }) { targets.append(target) }
+            close(fd)
         }
-        return (targets, nil)
+
+        stateLock.lock()
+        let wasDown = appIsDown
+        let previous = lastAppStart
+        var notify = false
+        if let started = started {
+            // 止まっていた状態から戻った、または、起動時刻が変わった（再起動された）
+            notify = wasDown || (previous != nil && previous != started)
+            appIsDown = false
+            lastAppStart = started
+        } else {
+            appIsDown = true
+        }
+        stateLock.unlock()
+
+        if notify {
+            send(["jsonrpc": "2.0", "method": "notifications/tools/list_changed"])
+        }
     }
 
-    private static func callRequestNetworkAccess(_ id: Any?, sandbox: String, arguments: [String: Any]) {
-        let parsed = parseTargets(arguments)
-        if let error = parsed.error {
-            replyText(id, error, isError: true)
-            return
-        }
-
-        let requestId: String
-        do {
-            requestId = try RequestQueue.submitNetwork(sandbox: sandbox, targets: parsed.targets)
-        } catch {
-            replyText(id, "頼みを、アプリに渡せませんでした: \(error)", isError: true)
-            return
-        }
-
-        guard let response = RequestQueue.waitForResponse(id: requestId, timeout: approvalTimeout) else {
-            replyText(
-                id,
-                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。アプリが動いているか、承認ウィンドウが出ているかを、ユーザーに確認してください。",
-                isError: true
-            )
-            return
-        }
-        replyText(id, response.message, isError: !response.allowed)
-    }
-
-    private static func callRequestAwsCredentials(_ id: Any?, sandbox: String, arguments: [String: Any]) {
-        guard let role = arguments["role"] as? String, !role.isEmpty else {
-            replyText(id, "role を指定してください", isError: true)
-            return
-        }
-        guard let config = try? Config.load(), config.roles.contains(where: { $0.name == role }) else {
-            let names = ((try? Config.load())?.roles.map { $0.name }) ?? []
-            replyText(id, "ロール「\(role)」は、設定にありません。使えるロール: \(names.joined(separator: "、"))", isError: true)
-            return
-        }
-
-        let requestId: String
-        do {
-            requestId = try RequestQueue.submit(sandbox: sandbox, role: role)
-        } catch {
-            replyText(id, "頼みを、アプリに渡せませんでした: \(error)", isError: true)
-            return
-        }
-
-        // ユーザーが、アプリの画面で、答えるまで待つ
-        guard let response = RequestQueue.waitForResponse(id: requestId, timeout: approvalTimeout) else {
-            replyText(
-                id,
-                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。アプリが動いているか、承認ウィンドウが出ているかを、ユーザーに確認してください。",
-                isError: true
-            )
-            return
-        }
-        replyText(id, response.message, isError: !response.allowed)
-    }
-
-    // MARK: - 返事
-
-    private static func replyText(_ id: Any?, _ text: String, isError: Bool) {
-        reply(id, [
-            "content": [["type": "text", "text": text]],
-            "isError": isError,
-        ])
-    }
-
-    private static func reply(_ id: Any?, _ result: [String: Any]) {
-        guard let id = id else { return }
-        send(["jsonrpc": "2.0", "id": id, "result": result])
-    }
-
-    private static func replyError(_ id: Any?, code: Int, message: String) {
-        guard let id = id else { return }
-        send(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
-    }
+    // MARK: - 出力
 
     private static func send(_ object: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
-        FileHandle.standardOutput.write(data + Data("\n".utf8))
+        guard let text = LocalSocket.jsonLine(object) else { return }
+        outputLock.lock()
+        FileHandle.standardOutput.write(Data((text + "\n").utf8))
+        outputLock.unlock()
     }
 }

@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let networkGrants = NetworkGrantManager()
     private lazy var networkRequestMonitor = NetworkRequestMonitor(grants: networkGrants)
     private lazy var awsWindow = AwsWindowController(grants: grants)
+    private let socketServer = AppSocketServer()
 
     private var pendingCount = 0
     private var approvalError: String?
@@ -47,14 +48,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateDisplay()
         }
         grants.startTimer()
-        awsRequestMonitor.start()
 
         networkGrants.onError = { [weak self] name, error in
             self?.awsError = "通信の許可の取り消しに失敗（\(name)）: \(error)"
             self?.updateDisplay()
         }
         networkGrants.startTimer()
-        networkRequestMonitor.start()
+
+        // MCP の頼みを受ける（橋渡しのプロセスから、ソケットで届く）
+        ApprovalBridge.awsMonitor = awsRequestMonitor
+        ApprovalBridge.networkMonitor = networkRequestMonitor
+        socketServer.start()
     }
 
     private func addAction(to menu: NSMenu, _ title: String, _ action: Selector, key: String = "") {
