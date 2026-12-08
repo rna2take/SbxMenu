@@ -13,6 +13,12 @@ final class ApprovalMonitor {
     private var isFetching = false
     private var shownIds: Set<String> = []
     private var windows: [String: ApprovalWindowController] = [:]
+    private var latestApprovals: [Approval] = []
+
+    // ブロックされた時点で、自動で、ウィンドウを出すか。
+    // 出さない（false）のが、既定。Claude が、MCP で頼んだときだけ、別のウィンドウが出る。
+    // 承認待ちは、メニューバーの数に出る。メニューの「承認待ちを開く…」で、手動で開ける
+    var autoShowWindows = false
 
     // メニューバーの表示を更新するための通知
     var onPendingCountChanged: ((Int) -> Void)?
@@ -64,13 +70,25 @@ final class ApprovalMonitor {
             windows.removeValue(forKey: id)
         }
 
-        // 新しい承認待ちに、ウィンドウを出す
-        for approval in approvals where !shownIds.contains(approval.id) {
-            shownIds.insert(approval.id)
-            show(approval)
+        latestApprovals = approvals
+
+        // 新しい承認待ちに、ウィンドウを出す（自動で出す設定のときだけ）
+        if autoShowWindows {
+            for approval in approvals where !shownIds.contains(approval.id) {
+                shownIds.insert(approval.id)
+                show(approval)
+            }
         }
 
         onPendingCountChanged?(approvals.count)
+    }
+
+    // メニューの「承認待ちを開く…」から。今ある承認待ちのうち、ウィンドウが、まだ無いものを、開く
+    func showPendingWindows() {
+        for approval in latestApprovals where windows[approval.id] == nil {
+            shownIds.insert(approval.id)
+            show(approval)
+        }
     }
 
     // MARK: - ウィンドウと応答

@@ -10,7 +10,9 @@ import Foundation
 //   - ツールは、サンドボックスの名前を、引数に取らない（Claude が、別のサンドボックスを指定できないようにする）
 enum McpServer {
     static let policyTool = "sbxmenu_policy_status"
+    static let pendingTool = "sbxmenu_list_pending_network"
     static let awsTool = "sbxmenu_request_aws_credentials"
+    static let networkTool = "sbxmenu_request_network_access"
 
     // 承認を待つ時間。Claude の側が、先に諦めないよう、長すぎない時間にする
     static let approvalTimeout: TimeInterval = 100
@@ -38,6 +40,7 @@ enum McpServer {
                 "protocolVersion": version,
                 "capabilities": ["tools": [String: Any]()],
                 "serverInfo": ["name": "sbx-status", "version": "0.2.0"],
+                "instructions": instructions(sandbox: sandbox),
             ])
 
         case "ping":
@@ -53,8 +56,12 @@ enum McpServer {
             switch name {
             case policyTool:
                 callPolicyStatus(id, sandbox: sandbox)
+            case pendingTool:
+                callListPendingNetwork(id, sandbox: sandbox)
             case awsTool:
                 callRequestAwsCredentials(id, sandbox: sandbox, arguments: arguments)
+            case networkTool:
+                callRequestNetworkAccess(id, sandbox: sandbox, arguments: arguments)
             default:
                 replyError(id, code: -32602, message: "未知のツールです: \(name ?? "(なし)")")
             }
@@ -65,6 +72,36 @@ enum McpServer {
                 replyError(id, code: -32601, message: "未対応のメソッドです: \(method)")
             }
         }
+    }
+
+    // MARK: - サーバーの説明（instructions）
+    //
+    // Claude Code は、セッションの開始時に、この説明を読む（上限 4,096 文字）。
+    // 「いつ、このサーバーのツールを使うか」を、背景つきで、Claude に伝えるためのもの。
+    // 存在するツールだけを案内する（まだ作っていないツールは、書かない）
+
+    private static func instructions(sandbox: String) -> String {
+        """
+        このサーバーは、Docker Sandboxes（sbx）のサンドボックス「\(sandbox)」のために、登録された MCP サーバーです。Mac 上のアプリ（SbxMenu）が動かしています。
+        あなたは、そのサンドボックスの中で動いている可能性があります（このサーバーは、確認できません）。
+
+        【外への通信】
+        サンドボックスの中では、許可されていない宛先への通信は、ブロックされます。HTTP 403 と、「Approval required for <ホスト>:<ポート>」で返ることがあります。
+        - 通信が失敗したとき、または、ブロックされているか分からないときは、\(pendingTool) で、このサンドボックスの承認待ちを、確認する。載っている宛先は、ブロックされている。
+        - ブロックされていたら、\(networkTool) で、その通信を、頼む。複数あれば、まとめて、1回で頼む。ユーザーが、Mac のアプリの画面で、許可（時間を選ぶ）か拒否を決める。許可されたら、もう一度、実行する。
+        - 頼む範囲は、できるだけ狭くする。ホスト:ポートに加えて、HTTP のメソッドとパスで、狭められる（例: GET /repos/org/project/**）。ドメインのワイルドカード（*.example.com）は、本当に必要なときだけ使う。
+        - ユーザーが、メッセージを、書くことがある。返事に、含まれるので、読んで、従う。
+        - 今、このサンドボックスで許可されている宛先を知りたいときは、\(policyTool) を呼ぶ。
+        - 拒否された、または、答えがなかったときは、ユーザーの承認なしに、別のホストを試すなどの回避は、しない。ユーザーに、確認する。
+
+        【AWS を使うとき】
+        AWS CLI や SDK で、AWS を使う前に、\(awsTool) を呼べる。Mac のアプリで、ユーザーが、許可か拒否を決める。
+        - 許可されると、このサンドボックスの環境変数（AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN）に、一時的な鍵が設定される。次に実行する Bash コマンドから使える。
+        - 鍵の値を、表示したり、ファイルや会話に書き出したりしない。
+        - 拒否された、または、答えがなかったときは、別の方法で、鍵を取ろうとしない。ユーザーに、確認する。
+        - 付与には、時間の上限がある。時間が過ぎると、環境変数は消える。続けて使うときは、もう一度、呼ぶ。
+        - AWS の宛先（sts、s3 など）への通信も、ブロックされることがある。その場合は、上の、外への通信の手順に従う。
+        """
     }
 
     // MARK: - ツールの一覧
@@ -94,7 +131,48 @@ enum McpServer {
             ] as [String: Any],
         ]
 
-        return [policy, aws]
+        let pending: [String: Any] = [
+            "name": pendingTool,
+            "description": "このサンドボックス（\(sandbox)）の、通信の承認待ちの一覧を返す。通信が、失敗したとき、または、ブロックされているか分からないときに、呼ぶ。載っている宛先は、ブロックされていて、ユーザーの承認を待っている。拒否されたものは、一覧から消える（もう一度、実行すれば、また載る）。ほかのサンドボックスの分は、返さない。",
+            "inputSchema": ["type": "object", "properties": [String: Any]()],
+        ]
+
+        let network: [String: Any] = [
+            "name": networkTool,
+            "description": "このサンドボックス（\(sandbox)）から、外への通信が、ブロックされたときに、その通信を、許可してほしいと、頼む。Mac のアプリの画面で、ユーザーが、許可（時間を選ぶ）か拒否を決め、メッセージを、書くことがある。許可の範囲は、ホスト:ポートを基本に、ドメインのワイルドカード（*.example.com は 1 階層、**.example.com は何階層でも）と、HTTP のメソッドとパスで、狭められる。できるだけ、狭い範囲で、頼む。複数は、まとめて、1回で、頼む（ウィンドウは、1つ）。許可されたら、もう一度、実行する。",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "targets": [
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "description": "頼む通信の一覧",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "host": [
+                                    "type": "string",
+                                    "description": "ホスト、または、ホスト:ポート（ポートを省略すると 443）。例: registry.npmjs.org、api.github.com:443、*.example.com",
+                                ] as [String: Any],
+                                "method": [
+                                    "type": "string",
+                                    "description": "HTTP のメソッド（GET、POST、PUT、PATCH、DELETE、HEAD、OPTIONS、ANY）。省略すると、指定なし",
+                                ] as [String: Any],
+                                "path": [
+                                    "type": "string",
+                                    "description": "HTTP のパス（/ で始める）。* は 1 階層、** は何階層でも。例: /v1/**、/repos/org/project/**。省略すると、指定なし",
+                                ] as [String: Any],
+                            ] as [String: Any],
+                            "required": ["host"],
+                        ] as [String: Any],
+                    ] as [String: Any],
+                ] as [String: Any],
+                "required": ["targets"],
+            ] as [String: Any],
+        ]
+
+        return [pending, network, policy, aws]
     }
 
     // MARK: - ツールの実行
@@ -105,6 +183,137 @@ enum McpServer {
             ? result.output
             : "sbx policy ls に失敗しました: \(result.error)"
         replyText(id, text, isError: result.status != 0)
+    }
+
+    // このサンドボックスの、通信の承認待ちだけを返す（ほかのサンドボックスの分は、返さない）
+    private static func callListPendingNetwork(_ id: Any?, sandbox: String) {
+        let result = Shell.run("sbx policy approval ls --json")
+        guard result.status == 0 else {
+            replyText(id, "sbx policy approval ls に失敗しました: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))", isError: true)
+            return
+        }
+
+        let approvals: [Approval]
+        do {
+            approvals = try Approval.parseList(result.output).filter { $0.sandboxName == sandbox }
+        } catch {
+            replyText(id, "承認待ちの一覧を読めませんでした: \(error)", isError: true)
+            return
+        }
+
+        if approvals.isEmpty {
+            replyText(id, "このサンドボックス（\(sandbox)）の、通信の承認待ちは、ありません。", isError: false)
+            return
+        }
+
+        var lines = ["このサンドボックス（\(sandbox)）の、通信の承認待ち: \(approvals.count) 件"]
+        for approval in approvals {
+            let detail = approval.detail.replacingOccurrences(of: "\n", with: " / ")
+            lines.append("- \(approval.title)（\(detail)）")
+        }
+        lines.append("承認は、ユーザーが、Mac のアプリの画面で行う。承認されたあとで、もう一度、実行する。")
+        replyText(id, lines.joined(separator: "\n"), isError: false)
+    }
+
+    // 宛先の形を、確認して、ポートを補う。
+    //   - 「ホスト」「ホスト:ポート」、または、先頭が「*.」「**.」のワイルドカード
+    //   - ワイルドカードは、ドメインが、2 階層以上のときだけ（**.com や、全ホストは、受け付けない）
+    private static func normalizeHost(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces).lowercased()
+        let pattern = "^(\\*{1,2}\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$"
+        guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return nil }
+
+        var name = trimmed
+        var port: String?
+        if let colon = trimmed.lastIndex(of: ":") {
+            name = String(trimmed[..<colon])
+            let portText = String(trimmed[trimmed.index(after: colon)...])
+            guard let number = Int(portText), (1...65535).contains(number) else { return nil }
+            port = portText
+        }
+
+        if name.hasPrefix("*") {
+            let domain = name.drop(while: { $0 == "*" }).dropFirst()   // 先頭の「*.」「**.」を除く
+            guard domain.contains(".") else { return nil }               // 「**.com」のような、広すぎるものは、不可
+        }
+        return name + ":" + (port ?? "443")
+    }
+
+    private static let allowedMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ANY"]
+
+    private static func normalizeMethod(_ text: String) -> String? {
+        let upper = text.trimmingCharacters(in: .whitespaces).uppercased()
+        return allowedMethods.contains(upper) ? upper : nil
+    }
+
+    // パスは、/ で始まり、使える文字だけで、できていること
+    private static func isValidPath(_ text: String) -> Bool {
+        text.range(of: "^/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$", options: .regularExpression) != nil
+    }
+
+    // 引数から、頼む通信の一覧を、作る。形が、正しくないときは、理由を、返す
+    private static func parseTargets(_ arguments: [String: Any]) -> (targets: [NetworkTarget], error: String?) {
+        var raw: [[String: Any]] = []
+        if let list = arguments["targets"] as? [[String: Any]] {
+            raw = list
+        } else if let hosts = arguments["hosts"] as? [String] {
+            raw = hosts.map { ["host": $0] }   // 古い形（hosts だけ）も、受け付ける
+        }
+        guard !raw.isEmpty else { return ([], "targets に、頼む通信の一覧を、指定してください") }
+        guard raw.count <= 10 else { return ([], "一度に頼める通信は、10 個までです") }
+
+        var targets: [NetworkTarget] = []
+        for item in raw {
+            guard let hostText = item["host"] as? String, let host = normalizeHost(hostText) else {
+                return ([], "host の形が、正しくありません: \(item["host"] ?? "(なし)")（「ホスト」「ホスト:ポート」、または、*.example.com の形。全ホストや、**.com のような、広すぎるものは、使えません）")
+            }
+
+            var method: String?
+            if let methodText = item["method"] as? String, !methodText.isEmpty {
+                guard let normalized = normalizeMethod(methodText) else {
+                    return ([], "method が、正しくありません: \(methodText)（GET、POST、PUT、PATCH、DELETE、HEAD、OPTIONS、ANY のどれか）")
+                }
+                method = normalized
+            }
+
+            var path: String?
+            if let pathText = item["path"] as? String, !pathText.isEmpty {
+                guard isValidPath(pathText) else {
+                    return ([], "path が、正しくありません: \(pathText)（/ で始めて、使える文字は、英数字と、._~!$&'()*+,;=:@%/- です）")
+                }
+                path = pathText
+            }
+
+            let target = NetworkTarget(host: host, method: method, path: path)
+            if !targets.contains(where: { $0.label == target.label }) { targets.append(target) }
+        }
+        return (targets, nil)
+    }
+
+    private static func callRequestNetworkAccess(_ id: Any?, sandbox: String, arguments: [String: Any]) {
+        let parsed = parseTargets(arguments)
+        if let error = parsed.error {
+            replyText(id, error, isError: true)
+            return
+        }
+
+        let requestId: String
+        do {
+            requestId = try RequestQueue.submitNetwork(sandbox: sandbox, targets: parsed.targets)
+        } catch {
+            replyText(id, "頼みを、アプリに渡せませんでした: \(error)", isError: true)
+            return
+        }
+
+        guard let response = RequestQueue.waitForResponse(id: requestId, timeout: approvalTimeout) else {
+            replyText(
+                id,
+                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。アプリが動いているか、承認ウィンドウが出ているかを、ユーザーに確認してください。",
+                isError: true
+            )
+            return
+        }
+        replyText(id, response.message, isError: !response.allowed)
     }
 
     private static func callRequestAwsCredentials(_ id: Any?, sandbox: String, arguments: [String: Any]) {

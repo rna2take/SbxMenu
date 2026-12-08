@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let monitor = ApprovalMonitor()
     private let grants = GrantManager()
     private lazy var awsRequestMonitor = AwsRequestMonitor(grants: grants)
+    private let networkGrants = NetworkGrantManager()
+    private lazy var networkRequestMonitor = NetworkRequestMonitor(grants: networkGrants)
     private lazy var awsWindow = AwsWindowController(grants: grants)
 
     private var pendingCount = 0
@@ -21,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(NSMenuItem.separator())
+        addAction(to: menu, "承認待ちを開く…", #selector(openPendingWindows))
         addAction(to: menu, "AWS の認証情報の付与…", #selector(openAwsWindow))
         menu.addItem(NSMenuItem.separator())
         addAction(to: menu, "診断: sbx ls の出力を表示", #selector(showSandboxDiagnostics))
@@ -45,6 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         grants.startTimer()
         awsRequestMonitor.start()
+
+        networkGrants.onError = { [weak self] name, error in
+            self?.awsError = "通信の許可の取り消しに失敗（\(name)）: \(error)"
+            self?.updateDisplay()
+        }
+        networkGrants.startTimer()
+        networkRequestMonitor.start()
     }
 
     private func addAction(to menu: NSMenu, _ title: String, _ action: Selector, key: String = "") {
@@ -69,6 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // MARK: - メニューの操作
+
+    @objc private func openPendingWindows() {
+        monitor.showPendingWindows()
+    }
 
     @objc private func openAwsWindow() {
         awsError = nil

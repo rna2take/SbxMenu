@@ -7,15 +7,18 @@ enum AwsAnswer {
 }
 
 // 「サンドボックス X が、ロール Y の権限を求めています」の、承認ウィンドウ。
-// 通信の承認と同じく、頼み 1 件につき、ウィンドウ 1 つ（ダイアログにせず、ほかを止めない）
+// 通信の承認と同じく、頼み 1 件につき、ウィンドウ 1 つ（ダイアログにせず、ほかを止めない）。
+// ユーザーは、Claude への、メッセージを、書ける
 final class AwsApprovalWindowController: NSObject, NSWindowDelegate {
     let request: AwsRequest
 
-    var onAnswer: ((AwsRequest, AwsAnswer, Int) -> Void)?
+    // 引数: 頼み、答え、許可の時間（分）、Claude へのメッセージ
+    var onAnswer: ((AwsRequest, AwsAnswer, Int, String) -> Void)?
     var onClosedWithoutAnswer: ((AwsRequest) -> Void)?
 
     private let window: NSWindow
-    private let minutesPopup = NSPopUpButton(frame: NSRect(x: 150, y: 70, width: 160, height: 26), pullsDown: false)
+    private let minutesPopup = NSPopUpButton(frame: NSRect(x: 150, y: 76, width: 160, height: 26), pullsDown: false)
+    private let noteField = NSTextField(frame: NSRect(x: 20, y: 116, width: 480, height: 24))
     private let options: [Int]
     private let defaultMinutes: Int
     private var finished = false
@@ -25,10 +28,8 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate {
         self.options = config.minutesOptions
         self.defaultMinutes = config.defaultMinutes
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 230),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 270),
+            styleWith: [.titled, .closable]
         )
         super.init()
 
@@ -40,16 +41,22 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate {
     }
 
     private func buildContent() {
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 230))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 270))
 
         let message = "サンドボックス「\(request.sandbox)」の Claude が、\nロール「\(request.role)」の AWS の一時的な認証情報を、求めています。"
         let label = NSTextField(wrappingLabelWithString: message)
-        label.frame = NSRect(x: 20, y: 120, width: 480, height: 90)
+        label.frame = NSRect(x: 20, y: 176, width: 480, height: 70)
         label.isSelectable = true
         content.addSubview(label)
 
+        let noteLabel = NSTextField(labelWithString: "Claude へのメッセージ（任意。拒否の理由、許可のときの注意など）:")
+        noteLabel.frame = NSRect(x: 20, y: 146, width: 480, height: 20)
+        content.addSubview(noteLabel)
+        noteField.placeholderString = "例: 読み取りだけにしてください"
+        content.addSubview(noteField)
+
         let timeLabel = NSTextField(labelWithString: "許可する時間:")
-        timeLabel.frame = NSRect(x: 20, y: 74, width: 120, height: 20)
+        timeLabel.frame = NSRect(x: 20, y: 80, width: 120, height: 20)
         content.addSubview(timeLabel)
 
         minutesPopup.addItems(withTitles: options.map { Config.label(minutes: $0) })
@@ -98,8 +105,9 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate {
     private func finish(_ answer: AwsAnswer) {
         finished = true
         let minutes = (answer == .allowAlways) ? defaultMinutes : selectedMinutes
+        let note = noteField.stringValue
         window.close()
-        onAnswer?(request, answer, minutes)
+        onAnswer?(request, answer, minutes, note)
     }
 
     func windowWillClose(_ notification: Notification) {

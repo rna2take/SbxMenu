@@ -57,16 +57,16 @@ final class AwsRequestMonitor {
         }
 
         let controller = AwsApprovalWindowController(request: request, config: config)
-        controller.onAnswer = { [weak self] request, answer, minutes in
+        controller.onAnswer = { [weak self] request, answer, minutes, note in
             self?.windows.removeValue(forKey: request.id)
             switch answer {
             case .deny:
-                self?.deny(request, "ユーザーが、拒否しました")
+                self?.deny(request, "ユーザーが、拒否しました", note: note)
             case .allow:
-                self?.execute(request, role: role, minutes: minutes, config: config)
+                self?.execute(request, role: role, minutes: minutes, config: config, note: note)
             case .allowAlways:
                 // 付与が成功したときだけ、記憶する（動かない付与を、常に許可にしないため）
-                self?.execute(request, role: role, minutes: minutes, config: config, rememberAlways: true)
+                self?.execute(request, role: role, minutes: minutes, config: config, rememberAlways: true, note: note)
             }
         }
         controller.onClosedWithoutAnswer = { [weak self] request in
@@ -84,11 +84,12 @@ final class AwsRequestMonitor {
         role: RoleConfig,
         minutes: Int,
         config: Config,
-        rememberAlways: Bool = false
+        rememberAlways: Bool = false,
+        note: String = ""
     ) {
         grants.grant(sandbox: request.sandbox, role: role, minutes: minutes, config: config) { error in
             if let error = error {
-                self.deny(request, "付与に失敗しました（「常に許可」は、記憶していません）: \(error)")
+                self.deny(request, "付与に失敗しました（「常に許可」は、記憶していません）: \(error)", note: note)
             } else {
                 if rememberAlways {
                     AlwaysAllowStore.add(sandbox: request.sandbox, role: request.role)
@@ -97,12 +98,18 @@ final class AwsRequestMonitor {
                     + "このサンドボックスの環境変数 AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN が設定されました。"
                     + "次に実行する Bash コマンドから、AWS CLI と SDK で使えます。"
                     + "期限の前に、自動で更新されます。鍵の値は、ここには返しません。"
-                RequestQueue.respond(id: request.id, response: AwsResponse(allowed: true, message: message))
+                RequestQueue.respond(
+                    id: request.id,
+                    response: AwsResponse(allowed: true, message: ResponseText.withNote(message, note: note))
+                )
             }
         }
     }
 
-    private func deny(_ request: AwsRequest, _ reason: String) {
-        RequestQueue.respond(id: request.id, response: AwsResponse(allowed: false, message: reason))
+    private func deny(_ request: AwsRequest, _ reason: String, note: String = "") {
+        RequestQueue.respond(
+            id: request.id,
+            response: AwsResponse(allowed: false, message: ResponseText.withNote(reason, note: note))
+        )
     }
 }
