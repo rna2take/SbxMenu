@@ -181,7 +181,7 @@ enum McpServer {
         let result = Shell.run("sbx policy ls \(Shell.quote(sandbox)) --wide")
         let text = result.status == 0
             ? result.output
-            : "sbx policy ls に失敗しました: \(result.error)"
+            : SbxLogin.claudeText(result.error, fallback: "sbx policy ls に失敗しました: \(result.error)")
         replyText(id, text, isError: result.status != 0)
     }
 
@@ -189,7 +189,8 @@ enum McpServer {
     private static func callListPendingNetwork(_ id: Any?, sandbox: String) {
         let result = Shell.run("sbx policy approval ls --json")
         guard result.status == 0 else {
-            replyText(id, "sbx policy approval ls に失敗しました: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))", isError: true)
+            let reason = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
+            replyText(id, SbxLogin.claudeText(reason, fallback: "sbx policy approval ls に失敗しました: \(reason)"), isError: true)
             return
         }
 

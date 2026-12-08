@@ -48,7 +48,12 @@ final class ApprovalMonitor {
 
     private func handleFetched(_ result: CommandResult) {
         guard result.status == 0 else {
-            onErrorChanged?("sbx policy approval ls に失敗: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let reason = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
+            if SbxLogin.isSignedOut(reason) {
+                onErrorChanged?(SbxLogin.userMessage)
+            } else {
+                onErrorChanged?("sbx policy approval ls に失敗: \(reason)")
+            }
             return
         }
 

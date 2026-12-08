@@ -49,7 +49,7 @@ final class NetworkRequestMonitor {
             }
             self?.grants.grant(sandbox: request.sandbox, targets: request.targets, minutes: minutes) { message, error in
                 if let error = error {
-                    self?.respond(request, allowed: false, "許可に失敗しました: \(error)", note: note)
+                    self?.respond(request, allowed: false, SbxLogin.claudeText("\(error)", fallback: "許可に失敗しました: \(error)"), note: note)
                 } else {
                     self?.respond(request, allowed: true, message ?? "許可しました。もう一度、実行してください。", note: note)
                 }

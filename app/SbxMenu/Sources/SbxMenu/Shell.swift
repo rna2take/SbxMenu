@@ -53,3 +53,21 @@ enum Shell {
         return "'" + escaped + "'"
     }
 }
+
+// sbx が、Docker にサインインしていない（ログアウトされた）状態の判定と、その案内の文
+enum SbxLogin {
+    static func isSignedOut(_ text: String) -> Bool {
+        text.lowercased().contains("not signed in")
+    }
+
+    // Mac の画面（メニューバー）に出す文
+    static let userMessage = "sbx にログインしていません。Mac のターミナルで「sbx login」を実行してください（直らなければ「sbx daemon restart」）"
+
+    // Claude に返す文。繰り返し試したり、回避したりしないようにする
+    static let claudeMessage = "Mac の sbx が、ログアウトされています。ユーザーに、Mac のターミナルで「sbx login」を実行するよう頼んでください（直らなければ「sbx daemon restart」）。ログインされるまで、同じ操作を繰り返さず、回避も、しないでください"
+
+    // 失敗の理由を、ログアウトなら案内の文に、置き換える
+    static func claudeText(_ reason: String, fallback: String) -> String {
+        isSignedOut(reason) ? claudeMessage : fallback
+    }
+}
