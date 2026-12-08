@@ -9,11 +9,11 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
     private let window: NSWindow
 
     private let table = NSTableView()
-    private let rolePopup = NSPopUpButton(frame: NSRect(x: 70, y: 254, width: 220, height: 26), pullsDown: false)
-    private let minutesPopup = NSPopUpButton(frame: NSRect(x: 380, y: 254, width: 140, height: 26), pullsDown: false)
-    private let grantButton = NSButton(title: "付与", target: nil, action: nil)
-    private let changeButton = NSButton(title: "ロールを変更", target: nil, action: nil)
-    private let stopButton = NSButton(title: "停止", target: nil, action: nil)
+    private let rolePopup = NSPopUpButton(frame: NSRect(x: 70, y: 254, width: 150, height: 26), pullsDown: false)
+    private let minutesPopup = NSPopUpButton(frame: NSRect(x: 270, y: 254, width: 110, height: 26), pullsDown: false)
+    private let profileField = NSTextField(frame: NSRect(x: 475, y: 254, width: 145, height: 24))
+    private let grantButton = NSButton(title: "付与（同じ名前なら、ロールの変更）", target: nil, action: nil)
+    private let stopButton = NSButton(title: "このサンドボックスの付与を停止", target: nil, action: nil)
 
     private let alwaysTable = NSTableView()
     private let revokeButton = NSButton(title: "取り消し", target: nil, action: nil)
@@ -65,9 +65,9 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         sandboxScroll.hasVerticalScroller = true
         sandboxScroll.borderType = .bezelBorder
         addColumns([
-            ("sandbox", "サンドボックス", 220),
-            ("role", "付与中のロール", 180),
-            ("until", "付与の終わり", 160),
+            ("sandbox", "サンドボックス", 180),
+            ("role", "付与中（プロファイル → ロール）", 270),
+            ("until", "付与の終わり", 130),
         ], to: table)
         sandboxScroll.documentView = table
         content.addSubview(sandboxScroll)
@@ -78,25 +78,27 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         content.addSubview(rolePopup)
 
         let timeLabel = NSTextField(labelWithString: "時間:")
-        timeLabel.frame = NSRect(x: 335, y: 258, width: 40, height: 20)
+        timeLabel.frame = NSRect(x: 228, y: 258, width: 40, height: 20)
         content.addSubview(timeLabel)
         content.addSubview(minutesPopup)
 
-        grantButton.frame = NSRect(x: 20, y: 216, width: 100, height: 32)
-        changeButton.frame = NSRect(x: 130, y: 216, width: 140, height: 32)
-        stopButton.frame = NSRect(x: 280, y: 216, width: 100, height: 32)
+        let profileLabel = NSTextField(labelWithString: "プロファイル:")
+        profileLabel.frame = NSRect(x: 390, y: 258, width: 85, height: 20)
+        content.addSubview(profileLabel)
+        profileField.placeholderString = "例: readonly（必須）"
+        content.addSubview(profileField)
+
+        grantButton.frame = NSRect(x: 20, y: 216, width: 260, height: 32)
+        stopButton.frame = NSRect(x: 290, y: 216, width: 230, height: 32)
         grantButton.target = self
-        grantButton.action = #selector(grantTapped)
-        changeButton.target = self
-        changeButton.action = #selector(grantTapped)   // 付与と、ロールの変更は、同じ処理（環境変数を、選んだロールの鍵にする）
+        grantButton.action = #selector(grantTapped)   // 付与と、ロールの変更は、同じ処理（同じプロファイル名なら、別のロールの鍵に書き換わる）
         stopButton.target = self
         stopButton.action = #selector(stopTapped)
         content.addSubview(grantButton)
-        content.addSubview(changeButton)
         content.addSubview(stopButton)
 
         // 下: 「常に許可」の一覧と、取り消し
-        let alwaysLabel = NSTextField(labelWithString: "「常に許可」（Claude が頼むと、承認なしで付与される組み合わせ）")
+        let alwaysLabel = NSTextField(labelWithString: "「常に許可」（Claude が頼むと、承認なしで付与される、サンドボックスとプロファイルとロールの組み合わせ）")
         alwaysLabel.frame = NSRect(x: 20, y: 182, width: 600, height: 20)
         content.addSubview(alwaysLabel)
 
@@ -104,8 +106,9 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         alwaysScroll.hasVerticalScroller = true
         alwaysScroll.borderType = .bezelBorder
         addColumns([
-            ("alwaysSandbox", "サンドボックス", 300),
-            ("alwaysRole", "ロール", 260),
+            ("alwaysSandbox", "サンドボックス", 230),
+            ("alwaysProfile", "プロファイル", 160),
+            ("alwaysRole", "ロール", 190),
         ], to: alwaysTable)
         alwaysScroll.documentView = alwaysTable
         content.addSubview(alwaysScroll)
@@ -205,9 +208,8 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
 
     private func updateButtons() {
         let selected = selectedSandbox
-        let active = selected.flatMap { grants.grants[$0.name] } != nil
-        grantButton.isEnabled = selected != nil && !active && config != nil
-        changeButton.isEnabled = active && config != nil
+        let active = selected.map { !grants.grants(for: $0.name).isEmpty } ?? false
+        grantButton.isEnabled = selected != nil && config != nil
         stopButton.isEnabled = active
         revokeButton.isEnabled = selectedAlwaysEntry != nil
     }
@@ -222,13 +224,20 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
             let config = config
         else { return }
 
-        messageLabel.stringValue = "「\(sandbox.name)」に、「\(role.name)」を付与しています…"
-        grants.grant(sandbox: sandbox.name, role: role, minutes: minutes, config: config) { error in
+        // プロファイル名は、必須（省略して、default などに、補わない）
+        let profile = profileField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard SandboxEnv.isValidProfileName(profile) else {
+            messageLabel.stringValue = "プロファイル名を、入力してください（英数字と - _ だけ、32 文字まで）"
+            return
+        }
+
+        messageLabel.stringValue = "「\(sandbox.name)」に、プロファイル「\(profile)」で、「\(role.name)」を付与しています…"
+        grants.grant(sandbox: sandbox.name, profile: profile, role: role, minutes: minutes, config: config) { error in
             if let error = error {
                 self.messageLabel.stringValue = "付与に失敗しました（\(sandbox.name)）"
                 TextDialog.show(title: "付与に失敗しました（\(sandbox.name)）", text: "\(error)")
             } else {
-                self.messageLabel.stringValue = "「\(sandbox.name)」に、「\(role.name)」を、\(Config.label(minutes: minutes))、付与しました。次に実行する Bash コマンドから、使えます。"
+                self.messageLabel.stringValue = "「\(sandbox.name)」に、プロファイル「\(profile)」で、「\(role.name)」を、\(Config.label(minutes: minutes))、付与しました。aws --profile \(profile) … で、使えます。"
             }
             self.table.reloadData()
             self.updateButtons()
@@ -237,9 +246,11 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
 
     @objc private func stopTapped() {
         guard let sandbox = selectedSandbox else { return }
-        grants.stop(sandbox: sandbox.name) { error in
-            if let error = error {
-                TextDialog.show(title: "停止に失敗しました（\(sandbox.name)）", text: "\(error)")
+        for grant in grants.grants(for: sandbox.name) {
+            grants.stop(sandbox: sandbox.name, profile: grant.profile) { error in
+                if let error = error {
+                    TextDialog.show(title: "停止に失敗しました（\(sandbox.name)、\(grant.profile)）", text: "\(error)")
+                }
             }
         }
         messageLabel.stringValue = "「\(sandbox.name)」の付与を停止しました。すでに発行した鍵は、期限まで使えます。"
@@ -251,10 +262,10 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
     // すでに付与中のものは、止まらない（止めるには、上の「停止」）
     @objc private func revokeTapped() {
         guard let entry = selectedAlwaysEntry else { return }
-        AlwaysAllowStore.remove(sandbox: entry.sandbox, role: entry.role)
+        AlwaysAllowStore.remove(entry)
         alwaysEntries = AlwaysAllowStore.load()
         alwaysTable.reloadData()
-        messageLabel.stringValue = "「\(entry.sandbox)」と「\(entry.role)」の「常に許可」を、取り消しました。付与中の分は、止まりません（上の「停止」で止められます）。"
+        messageLabel.stringValue = "「\(entry.sandbox)」の、プロファイル「\(entry.profile ?? "（なし）")」と「\(entry.role)」の「常に許可」を、取り消しました。付与中の分は、止まりません（上の「停止」で止められます）。"
         updateButtons()
     }
 
@@ -272,6 +283,7 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
             let entry = alwaysEntries[row]
             switch columnId {
             case "alwaysSandbox": return entry.sandbox
+            case "alwaysProfile": return entry.profile ?? "（なし。使えません）"
             case "alwaysRole": return entry.role
             default: return nil
             }
@@ -279,18 +291,18 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
 
         guard row < sandboxes.count else { return nil }
         let sandbox = sandboxes[row]
-        let grant = grants.grants[sandbox.name]
+        let active = grants.grants(for: sandbox.name)
 
         switch columnId {
         case "sandbox":
             return sandbox.name
         case "role":
-            return grant?.role.name ?? "（付与なし）"
+            if active.isEmpty { return "（付与なし）" }
+            return active.map { "\($0.profile) → \($0.role.name)" }.joined(separator: "、")
         case "until":
-            guard let grant = grant else { return "" }
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm"
-            return formatter.string(from: grant.grantUntil) + " まで"
+            return active.map { formatter.string(from: $0.grantUntil) }.joined(separator: "、")
         default:
             return nil
         }

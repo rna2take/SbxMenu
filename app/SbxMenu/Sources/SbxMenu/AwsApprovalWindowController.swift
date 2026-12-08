@@ -43,7 +43,7 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate {
     private func buildContent() {
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 270))
 
-        let message = "サンドボックス「\(request.sandbox)」の Claude が、\nロール「\(request.role)」の AWS の一時的な認証情報を、求めています。"
+        let message = "サンドボックス「\(request.sandbox)」の Claude が、\nロール「\(request.role)」の AWS の一時的な認証情報を、\nプロファイル「\(request.profile)」として、求めています。"
         let label = NSTextField(wrappingLabelWithString: message)
         label.frame = NSRect(x: 20, y: 176, width: 480, height: 70)
         label.isSelectable = true

@@ -95,11 +95,12 @@ enum McpHandler {
         - 拒否された、または、答えがなかったときは、ユーザーの承認なしに、別のホストを試すなどの回避は、しない。ユーザーに、確認する。
 
         【AWS を使うとき】
-        AWS CLI や SDK で、AWS を使う前に、\(awsTool) を呼べる。Mac のアプリで、ユーザーが、許可か拒否を決める。
-        - 許可されると、このサンドボックスの環境変数（AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN）に、一時的な鍵が設定される。次に実行する Bash コマンドから使える。
-        - 鍵の値を、表示したり、ファイルや会話に書き出したりしない。
+        AWS CLI や SDK で、AWS を使う前に、\(awsTool) を呼べる。プロファイル名（profile）と、ロール（role）の、両方を、必ず指定する。プロファイル名は、あなたが決める（英数字と - _ だけ、32 文字まで）。Mac のアプリで、ユーザーが、許可か拒否を決める（承認の画面に、プロファイル名も、出る）。
+        - 許可されると、このサンドボックスの ~/.aws/config に、そのプロファイルが作られる。環境変数には、鍵は出ない。使うときは、aws --profile <プロファイル名> …、または、AWS_PROFILE=<プロファイル名> を付ける。プロファイル名を付けないコマンドには、この鍵は使われない（default を指定したときだけ、付けなくても、使われる）。
+        - ロールが違えば、プロファイル名を分けて、頼む。同じプロファイル名で頼み直すと、そのプロファイルが、別のロールに、変わる。
+        - 鍵の値を、表示したり、ファイルや会話に書き出したりしない（ファイルを、cat などで、読まない）。
         - 拒否された、または、答えがなかったときは、別の方法で、鍵を取ろうとしない。ユーザーに、確認する。
-        - 付与には、時間の上限がある。時間が過ぎると、環境変数は消える。続けて使うときは、もう一度、呼ぶ。
+        - 付与には、時間の上限がある。時間が過ぎると、プロファイルは消える。続けて使うときは、もう一度、呼ぶ。鍵は、期限の前に、自動で更新される（AWS CLI と SDK が、自分で読み直す）。
         - AWS の宛先（sts、s3 など）への通信も、ブロックされることがある。その場合は、上の、外への通信の手順に従う。
         """
     }
@@ -117,17 +118,22 @@ enum McpHandler {
 
         let aws: [String: Any] = [
             "name": awsTool,
-            "description": "このサンドボックス（\(sandbox)）で、AWS CLI や SDK を使うための、一時的な認証情報を頼む。Mac のアプリの画面で、ユーザーが、許可か拒否を決める。許可されると、このサンドボックスの環境変数（AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN）が設定され、次に実行する Bash コマンドから使える。鍵の値は、返さない。期限の前に、自動で更新される。AWS を使う前に、まず、これを呼ぶ。使えるロール: \(roleNames.joined(separator: "、"))",
+            "description": "このサンドボックス（\(sandbox)）で、AWS CLI や SDK を使うための、一時的な認証情報を頼む。プロファイル名と、ロールの、両方を、指定する（省略は、できない）。Mac のアプリの画面で、ユーザーが、許可か拒否を決める。許可されると、このサンドボックスの ~/.aws/config に、そのプロファイルが作られる。使うときは、aws --profile <プロファイル名> …、または、AWS_PROFILE=<プロファイル名>。鍵の値は、返さない。期限の前に、自動で更新される。AWS を使う前に、まず、これを呼ぶ。使えるロール: \(roleNames.joined(separator: "、"))",
             "inputSchema": [
                 "type": "object",
                 "properties": [
+                    "profile": [
+                        "type": "string",
+                        "description": "サンドボックスの中の、AWS のプロファイル名。あなたが決める。英数字と - _ だけ、32 文字まで。ロールが違えば、別の名前にする。例: readonly、dev-write",
+                        "pattern": "^[A-Za-z0-9_-]{1,32}$",
+                    ] as [String: Any],
                     "role": [
                         "type": "string",
                         "description": "ロールの名前",
                         "enum": roleNames,
                     ] as [String: Any],
                 ] as [String: Any],
-                "required": ["role"],
+                "required": ["profile", "role"],
             ] as [String: Any],
         ]
 
@@ -311,6 +317,15 @@ enum McpHandler {
     }
 
     private static func callRequestAwsCredentials(_ id: Any?, sandbox: String, arguments: [String: Any]) {
+        // プロファイル名は、必須。省略したときに、default などに、補わない
+        guard let profile = arguments["profile"] as? String, !profile.isEmpty else {
+            replyText(id, "profile（プロファイル名）を指定してください。英数字と - _ だけ、32 文字まで。省略は、できません", isError: true)
+            return
+        }
+        guard SandboxEnv.isValidProfileName(profile) else {
+            replyText(id, "profile の形が、正しくありません: \(profile)（英数字と - _ だけ、32 文字まで）", isError: true)
+            return
+        }
         guard let role = arguments["role"] as? String, !role.isEmpty else {
             replyText(id, "role を指定してください", isError: true)
             return
@@ -322,7 +337,7 @@ enum McpHandler {
         }
 
         // ユーザーが、アプリの画面で、答えるまで待つ
-        let request = AwsRequest(id: UUID().uuidString, sandbox: sandbox, role: role)
+        let request = AwsRequest(id: UUID().uuidString, sandbox: sandbox, profile: profile, role: role)
         guard let response = ApprovalBridge.requestAws(request, timeout: approvalTimeout) else {
             replyText(
                 id,

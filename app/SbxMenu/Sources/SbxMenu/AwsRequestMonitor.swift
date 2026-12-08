@@ -45,7 +45,7 @@ final class AwsRequestMonitor {
             return
         }
 
-        if AlwaysAllowStore.contains(sandbox: request.sandbox, role: request.role) {
+        if AlwaysAllowStore.contains(sandbox: request.sandbox, profile: request.profile, role: request.role) {
             execute(request, role: role, minutes: config.defaultMinutes, config: config)
             return
         }
@@ -81,17 +81,17 @@ final class AwsRequestMonitor {
         rememberAlways: Bool = false,
         note: String = ""
     ) {
-        grants.grant(sandbox: request.sandbox, role: role, minutes: minutes, config: config) { error in
+        grants.grant(sandbox: request.sandbox, profile: request.profile, role: role, minutes: minutes, config: config) { error in
             if let error = error {
                 self.deny(request, "付与に失敗しました（「常に許可」は、記憶していません）: \(error)", note: note)
             } else {
                 if rememberAlways {
-                    AlwaysAllowStore.add(sandbox: request.sandbox, role: request.role)
+                    AlwaysAllowStore.add(sandbox: request.sandbox, profile: request.profile, role: request.role)
                 }
-                let message = "AWS の認証情報を付与しました（ロール: \(role.name)、\(Config.label(minutes: minutes))）。"
-                    + "このサンドボックスの環境変数 AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_SESSION_TOKEN が設定されました。"
-                    + "次に実行する Bash コマンドから、AWS CLI と SDK で使えます。"
-                    + "期限の前に、自動で更新されます。鍵の値は、ここには返しません。"
+                let message = "AWS の認証情報を付与しました（プロファイル: \(request.profile)、ロール: \(role.name)、\(Config.label(minutes: minutes))）。"
+                    + "サンドボックスの ~/.aws/config に、プロファイル「\(request.profile)」が作られました。"
+                    + "AWS CLI は、aws --profile \(request.profile) …、または、環境変数 AWS_PROFILE=\(request.profile) で、SDK は、AWS_PROFILE=\(request.profile) で、使えます。"
+                    + "環境変数に、鍵は、出していません。期限の前に、自動で更新されます。鍵の値は、ここには返しません。"
                 self.complete(
                     request.id,
                     AwsResponse(allowed: true, message: ResponseText.withNote(message, note: note))

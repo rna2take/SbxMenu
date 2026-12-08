@@ -6,6 +6,7 @@ import Foundation
 struct AwsRequest: Codable {
     let id: String
     let sandbox: String   // 橋渡しの起動時の引数で決まる。Claude は、指定できない
+    let profile: String   // サンドボックスの中の、AWS のプロファイル名。Claude が、必ず、指定する（省略は、できない）
     let role: String      // 設定ファイルの、ロールの名前
 }
 

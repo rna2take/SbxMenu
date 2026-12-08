@@ -1,17 +1,27 @@
 import Foundation
 
-// サンドボックスごとに、指定したロールの一時的な鍵を発行して、サンドボックスの中の環境変数として書く。
-// 付与の時間のあいだは、鍵の期限の前に、自動で作り直す。付与の時間が過ぎたら、環境変数を消す。
+// サンドボックスと、プロファイル名ごとに、指定したロールの一時的な鍵を発行して、
+// サンドボックスの中の、AWS のプロファイル（credential_process）として書く。
+// 付与の時間のあいだは、鍵の期限の前に、自動で作り直す。付与の時間が過ぎたら、プロファイルを消す。
+// 1 つのサンドボックスに、名前の違うプロファイルを、複数、同時に付けられる。
 final class GrantManager {
     struct Grant {
         let sandbox: String
+        let profile: String         // サンドボックスの中の、AWS のプロファイル名（Claude が指定する）
         let role: RoleConfig
         let grantUntil: Date        // 付与の時間（ユーザーが選んだ時間）の終わり
         var keyExpiration: Date     // 今の鍵（AWS の一時的な鍵）の期限
     }
 
     // 状態は、メインスレッドだけで読み書きする
-    private(set) var grants: [String: Grant] = [:]
+    private(set) var grants: [String: Grant] = [:]   // キーは、サンドボックスとプロファイルの組
+
+    private static func key(_ sandbox: String, _ profile: String) -> String { sandbox + "\u{1F}" + profile }
+
+    // そのサンドボックスで、付与中のもの
+    func grants(for sandbox: String) -> [Grant] {
+        grants.values.filter { $0.sandbox == sandbox }.sorted { $0.profile < $1.profile }
+    }
     private var timer: Timer?
 
     var onError: ((String, Error) -> Void)?
@@ -24,9 +34,10 @@ final class GrantManager {
 
     // MARK: - 付与・変更・停止
 
-    // 付与する。すでに付与中なら、ロールの変更になる（環境変数を、別のロールの鍵に書き換える）
+    // 付与する。同じプロファイル名が、すでに付与中なら、ロールの変更になる（別のロールの鍵に書き換える）
     func grant(
         sandbox: String,
+        profile: String,
         role: RoleConfig,
         minutes: Int,
         config: Config,
@@ -38,13 +49,13 @@ final class GrantManager {
                 let credentials = try GrantManager.issue(
                     role: role, sandbox: sandbox, config: config, remainingSeconds: until.timeIntervalSinceNow
                 )
-                try SandboxEnv.apply(
-                    sandbox: sandbox,
-                    block: SandboxEnv.exportBlock(credentials, region: config.awsRegion)
+                try SandboxEnv.writeProfile(
+                    sandbox: sandbox, profile: profile, credentials: credentials, region: config.awsRegion
                 )
                 DispatchQueue.main.async {
-                    self.grants[sandbox] = Grant(
-                        sandbox: sandbox, role: role, grantUntil: until, keyExpiration: credentials.expiration
+                    self.grants[GrantManager.key(sandbox, profile)] = Grant(
+                        sandbox: sandbox, profile: profile, role: role,
+                        grantUntil: until, keyExpiration: credentials.expiration
                     )
                     completion(nil)
                 }
@@ -54,13 +65,13 @@ final class GrantManager {
         }
     }
 
-    // 停止する。環境変数を消して、更新をやめる。
+    // 停止する。プロファイルを消して、更新をやめる。
     // すでに発行した鍵は、期限まで使える（取り消せない）
-    func stop(sandbox: String, completion: ((Error?) -> Void)? = nil) {
-        grants.removeValue(forKey: sandbox)
+    func stop(sandbox: String, profile: String, completion: ((Error?) -> Void)? = nil) {
+        grants.removeValue(forKey: GrantManager.key(sandbox, profile))
         DispatchQueue.global().async {
             do {
-                try SandboxEnv.apply(sandbox: sandbox, block: nil)
+                try SandboxEnv.removeProfile(sandbox: sandbox, profile: profile)
                 DispatchQueue.main.async { completion?(nil) }
             } catch {
                 DispatchQueue.main.async { completion?(error) }
@@ -72,9 +83,10 @@ final class GrantManager {
 
     private func tick() {
         let now = Date()
-        for (name, grant) in grants {
+        for (_, grant) in grants {
             if now >= grant.grantUntil {
-                stop(sandbox: name) { error in
+                let name = grant.sandbox
+                stop(sandbox: name, profile: grant.profile) { error in
                     if let error = error { self.onError?(name, error) }
                 }
                 continue
@@ -96,15 +108,16 @@ final class GrantManager {
                     role: grant.role, sandbox: grant.sandbox, config: config,
                     remainingSeconds: grant.grantUntil.timeIntervalSinceNow
                 )
-                try SandboxEnv.apply(
-                    sandbox: grant.sandbox,
-                    block: SandboxEnv.exportBlock(credentials, region: config.awsRegion)
+                try SandboxEnv.writeProfile(
+                    sandbox: grant.sandbox, profile: grant.profile,
+                    credentials: credentials, region: config.awsRegion
                 )
                 DispatchQueue.main.async {
                     // 更新している間に、ロールの変更や停止があった場合は、上書きしない
-                    if var current = self.grants[grant.sandbox], current.role.arn == grant.role.arn {
+                    let key = GrantManager.key(grant.sandbox, grant.profile)
+                    if var current = self.grants[key], current.role.arn == grant.role.arn {
                         current.keyExpiration = credentials.expiration
-                        self.grants[grant.sandbox] = current
+                        self.grants[key] = current
                     }
                 }
             } catch {
