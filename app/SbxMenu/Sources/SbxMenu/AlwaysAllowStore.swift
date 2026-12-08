@@ -1,11 +1,10 @@
 import Foundation
 
 // 「常に許可」を選んだ、サンドボックス、プロファイル名、ロールの組み合わせ。
-// 以後、同じ組み合わせの頼みは、承認なしで許可する（付与の時間は、設定の defaultGrantMinutes）。
-// プロファイル名が、ないもの（プロファイル方式になる前の記録）は、どの頼みとも、一致しない
+// 以後、同じ組み合わせの頼みは、承認なしで許可する（付与の時間は、設定の defaultGrantMinutes）
 struct AlwaysAllowEntry: Codable, Equatable {
     let sandbox: String
-    let profile: String?
+    let profile: String
     let role: String
 }
 

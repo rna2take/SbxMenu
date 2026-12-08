@@ -265,7 +265,7 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         AlwaysAllowStore.remove(entry)
         alwaysEntries = AlwaysAllowStore.load()
         alwaysTable.reloadData()
-        messageLabel.stringValue = "「\(entry.sandbox)」の、プロファイル「\(entry.profile ?? "（なし）")」と「\(entry.role)」の「常に許可」を、取り消しました。付与中の分は、止まりません（上の「停止」で止められます）。"
+        messageLabel.stringValue = "「\(entry.sandbox)」の、プロファイル「\(entry.profile)」と「\(entry.role)」の「常に許可」を、取り消しました。付与中の分は、止まりません（上の「停止」で止められます）。"
         updateButtons()
     }
 
@@ -283,7 +283,7 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
             let entry = alwaysEntries[row]
             switch columnId {
             case "alwaysSandbox": return entry.sandbox
-            case "alwaysProfile": return entry.profile ?? "（なし。使えません）"
+            case "alwaysProfile": return entry.profile
             case "alwaysRole": return entry.role
             default: return nil
             }
