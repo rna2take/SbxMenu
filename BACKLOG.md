@@ -118,7 +118,7 @@
 
 ## 実装
 
-- [ ] Yes/No 承認のアプリ化（上の「sbx-approval-notify を Mac アプリ化する」）。アプリは、できている。`.app` 化は、2026-12-29 に完了（`app/SbxMenu/scripts/build-app.sh --install` で、`/Applications/SbxMenu.app` に入れる。MCP の登録も、そこを指す）。残りは、通知センター対応、ログイン時の自動起動
+- [ ] Yes/No 承認のアプリ化（上の「sbx-approval-notify を Mac アプリ化する」）。アプリは、できている。`.app` 化は、2026-12-29 に完了（`app/SbxMenu/scripts/build-app.sh --install` で、`/Applications/SbxMenu.app` に入れる。MCP の登録も、そこを指す）。ログイン時の自動起動は、2026-12-29 に実装（メニューの「ログイン時に自動起動」で登録。`SMAppService.mainApp`、macOS 13 以降）。登録の確認: メニューにチェックが付き、システム設定の、ログイン項目に載った。**次のログインで、実際に起動するかは、未確認**。残りは、通知センター対応
 - [ ] CI/CD パイプラインの構築（**保留。2026-12-28 に、いったんスキップと決定**）。CI で Mac アプリ（`.app`）をビルドして、Mac では、その成果物を `/Applications` に入れて使う。開発中のように、共有フォルダ（`.build/`）から、直接、動かさない。前提は、リモートへの push（未実施）
   - 保留の理由: macOS のビルドは、GitHub Actions では、課金の対象になりうる（公式ドキュメントで確認。macOS 3〜4 コアは、1 分あたり $0.062。Linux の約 10 倍）
   - 確認できたこと（GitHub の公式ドキュメント）: GitHub Actions に、macOS のランナーがある（`macos-latest` など。arm64 の M1 と、Intel）。標準のランナーは、公開リポジトリでは、無料。非公開では、プランごとの、毎月の「含まれる利用額」（Free は $12、Pro と Team は $18）の範囲内なら、無料
