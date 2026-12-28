@@ -68,7 +68,14 @@
       - "Image search is powered by Bing"（画像検索のみ。文字の検索の事業者は、この記事には、記載なし）
     - 試験: WebFetch は、未許可の宛先（`www.iana.org`）で 403。WebSearch は、通信の許可なしで成功（このサンドボックスで実行）
   - （sbx のスキルの共有ストアの仕様: `readonly` が初期値。`readwrite` は、ほかのサンドボックスが読むスキルも、書き換えられる。このサンドボックスは、`readonly`）
-- [ ] Bedrock 経由（Claude Code を Amazon Bedrock で使う場合）でも Docker Sandboxes（sbx）を使えるか確認する
+- [x] Bedrock 経由（Claude Code を Amazon Bedrock で使う場合）でも Docker Sandboxes（sbx）を使えるか確認する。2026-12-29 に、公式の資料を読んで確認（**動かしての確認は、しないと決定**）。結論: **公式の mixin 経由では、認証情報が届かない（公式に記載）。公式の mixin を使わずに、`claude` のキットと、環境変数、このアプリのプロファイル方式で、動く可能性がある。動かしては、未確認。** 根拠:
+  - Docker 公式の実験的なキット `sbx/claude-bedrock-mixin`（https://hub.docker.com/r/sbx/claude-bedrock-mixin ）。原文: "Routes Claude Code at Amazon Bedrock with the AWS profile stored under the bedrock credential."、"`sbx secret set bedrock` takes an AWS profile name, not keys."
+  - 同じページの注意書き。原文: "Until that release exists, the mixin composes but no credentials reach the container."（対応する sbx のリリースが出るまでは、認証情報が、コンテナに届かない）。対象のリリースは、名前も出ていない。キットも実験的: "The format and runtime behavior may change before v3 is stable."
+  - sbx のリリースノート（v0.55.0〜v0.57.0。https://docs.docker.com/sandboxes-cli/release-notes/ ）の全文に、Bedrock、AWS の記述はない（HTML を直接取得して検索。0 件）
+  - sbx の公式ドキュメント（Claude Code のページ https://docs.docker.com/sandboxes-cli/agents/claude-code/ 、認証情報のページ https://docs.docker.com/sandboxes-cli/configuration/credentials/ ）に、Bedrock の記述はない（WebFetch で確認。WebFetch は、小さなモデルが、ページを読んで答える仕組み）
+  - Claude Code 側の仕様（https://code.claude.com/docs/en/amazon-bedrock.md ）。原文: "Claude Code uses the default AWS SDK credential chain."。有効にする設定は、環境変数 `CLAUDE_CODE_USE_BEDROCK=1`（必要なら `AWS_REGION`）。原文: "It reuses them until five minutes before they expire"（認証情報を、メモリに保持し、期限の 5 分前まで使う）
+  - 動く可能性の理由: このアプリは、サンドボックスの中に、`credential_process` のプロファイルを作る。Claude Code が、AWS の標準の探し方を使うなら、`AWS_PROFILE` の指定で、鍵を読めるはず（理屈の上。未確認）。必要になるもの: 環境変数、Bedrock への通信の許可（`bedrock-runtime.*.amazonaws.com:443`）
+  - 未確認: このサンドボックスで、実際に、Bedrock に、つながるか。sbx が、Anthropic の認証を、プロキシで差し替える仕組みと、干渉しないか。手元の sbx（v0.57.0）が、公式の mixin の認証情報に、対応しているか。Docker のリポジトリの要望（#832）とキットのプルリクエスト（#364）の原文（`github.com` を読んでいない）
 - [ ] AWS へのアクセスを制限し、トークンをそのまま渡すのではなく、必要な権限だけを渡せるか確認する
 - [x] 上記の GitLab 版（GitLab のトークンをそのまま渡さず、権限を絞って渡せるか）を確認する。2026-11-15 に確認済み。結果:
   - 方式: gitlab kit（`docker.io/sbx/gitlab-kit`）と、きめ細かいパーソナルアクセストークン（fine-grained PAT）を使う。トークンは `sbx secret set gitlab --sandbox <サンドボックス名>` で登録する
