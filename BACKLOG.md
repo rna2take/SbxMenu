@@ -48,7 +48,26 @@
 ## 調査
 
 - [x] スクリプト・Skill などを経由したリクエストを、sbx でブロックできるか確認する。2026-11-16 に確認済み。未許可の宛先への通信は、直接打った `curl`、スクリプトファイル、Skill に付けたスクリプト、plugin の Skill のスクリプトのどれも、403 でブロックされた
-- [ ] Anthropic の Skill 経由でのアクセスまわりの仕様を把握する
+- [x] Anthropic の Skill 経由でのアクセスまわりの仕様を把握する（Anthropic 公式の、検索などの道具）。2026-12-29 に、公式ドキュメントと、このサンドボックスでの試験で確認済み。結果:
+  - **WebFetch（ページの取得）:** サンドボックスの通信の制限に、従う。許可していない宛先（`www.iana.org`）は、`curl` と同じく、403 でブロックされた
+  - **WebSearch（検索）:** サンドボックスの通信の制限に、かからない。許可していない宛先に関する検索でも、通信の許可なしで、成功した。検索は、Anthropic 側のサーバーが行い、サンドボックスからは、`api.anthropic.com`（許可済み）への通信だけが出るため。返るのは、題名と URL だけで、ページの中身ではない（公式ドキュメント）
+  - **注意:** WebSearch は、Claude が書いた検索の文字列（クエリ）を、Anthropic の検索サーバーへ送る。クエリに、個人情報や鍵が入ると、サンドボックスの外へ出る。通信の制限は、送る文字列の中身を、見ない。止めるには、権限のルールで `WebSearch` を `deny` にする（細かい指定は、できない）。Anthropic の公式の委託先の一覧（`trust.anthropic.com/subprocessors`、2026-12-29 に確認）に、機能が「Web Search」の事業者が、載っている: Brave Search（すべての製品）、TurboPuffer、Parallel Web Systems, Inc.（どちらも Claude for Government を除く）。いずれも米国。つまり、検索の処理に、第三者が関わる。クエリのうち、どの事業者に、何が渡るかは、一覧からは、分からない。API のドキュメントと、サポートの記事には、この記載は、なかった（Trust Center に、ある）。この道具は、ゼロデータ保持（ZDR）と HIPAA の対象と書かれているが、第三者に渡らないことの証明では、ない。**WebSearch は、止めない（2026-12-29 に決定。委託先の一覧を確認したあとも、変更なし）。** 判断の前提: 会話の内容は、もともと Anthropic の API に送られている。WebSearch では、それに加えて、検索の文字列が、委託先の検索の事業者に、渡りうる
+  - 未確認: Anthropic が提供する、ほかの公式スキル（文書の作成など）の、通信の仕様
+  - **根拠（原文と URL。2026-12-29 に取得）:**
+    - 委託先の一覧（Anthropic Trust Center）: https://trust.anthropic.com/subprocessors （WebFetch で取得。WebFetch は、小さなモデルが、ページを読んで、答える仕組みのため、下の表は、原文そのものでは、ない可能性がある。確実にするには、ブラウザで直接見る。HTML を直接取得すると、本文は、空だった）
+      - `Brave Search | Web Search | All products | United States`
+      - `TurboPuffer | Web Search | All Products except Claude for Government | United States`
+      - `Parallel Web Systems, Inc. | Web Search | All products except Claude for Government | United States`
+    - WebSearch の仕様（Claude Code）: https://code.claude.com/docs/en/tools-reference.md
+      - "WebSearch runs a query against Anthropic's web search backend and returns result titles and URLs. It doesn't fetch the result pages."
+    - WebSearch の仕様（API）: https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool.md
+      - "Web search tool is available on every model and eligible for zero data retention and HIPAA readiness."
+    - データ保持: https://platform.claude.com/docs/en/manage-claude/api-and-data-retention.md
+      - "Third-party integrations: Data processed by third-party websites, tools, or other integrations is not covered, though some may have similar offerings."
+    - サポートの記事: https://support.claude.com/en/articles/10684626-enabling-and-using-web-search
+      - "Image search is powered by Bing"（画像検索のみ。文字の検索の事業者は、この記事には、記載なし）
+    - 試験: WebFetch は、未許可の宛先（`www.iana.org`）で 403。WebSearch は、通信の許可なしで成功（このサンドボックスで実行）
+  - （sbx のスキルの共有ストアの仕様: `readonly` が初期値。`readwrite` は、ほかのサンドボックスが読むスキルも、書き換えられる。このサンドボックスは、`readonly`）
 - [ ] Bedrock 経由（Claude Code を Amazon Bedrock で使う場合）でも Docker Sandboxes（sbx）を使えるか確認する
 - [ ] AWS へのアクセスを制限し、トークンをそのまま渡すのではなく、必要な権限だけを渡せるか確認する
 - [x] 上記の GitLab 版（GitLab のトークンをそのまま渡さず、権限を絞って渡せるか）を確認する。2026-11-15 に確認済み。結果:
