@@ -76,7 +76,7 @@
   - Claude Code 側の仕様（https://code.claude.com/docs/en/amazon-bedrock.md ）。原文: "Claude Code uses the default AWS SDK credential chain."。有効にする設定は、環境変数 `CLAUDE_CODE_USE_BEDROCK=1`（必要なら `AWS_REGION`）。原文: "It reuses them until five minutes before they expire"（認証情報を、メモリに保持し、期限の 5 分前まで使う）
   - 動く可能性の理由: このアプリは、サンドボックスの中に、`credential_process` のプロファイルを作る。Claude Code が、AWS の標準の探し方を使うなら、`AWS_PROFILE` の指定で、鍵を読めるはず（理屈の上。未確認）。必要になるもの: 環境変数、Bedrock への通信の許可（`bedrock-runtime.*.amazonaws.com:443`）
   - 未確認: このサンドボックスで、実際に、Bedrock に、つながるか。sbx が、Anthropic の認証を、プロキシで差し替える仕組みと、干渉しないか。手元の sbx（v0.57.0）が、公式の mixin の認証情報に、対応しているか。Docker のリポジトリの要望（#832）とキットのプルリクエスト（#364）の原文（`github.com` を読んでいない）
-- [ ] AWS へのアクセスを制限し、トークンをそのまま渡すのではなく、必要な権限だけを渡せるか確認する
+- [x] AWS へのアクセスを制限し、トークンをそのまま渡すのではなく、必要な権限だけを渡せるか確認する。方式: Mac のアプリが、指定されたロールを `sts assume-role` で引き受け、**期限つきの一時的な鍵**だけを、サンドボックスに書く（ロールは、設定ファイルで、あらかじめ決めたものだけ。ユーザーが、承認の画面で、許可か拒否を決める）。長期の鍵は、サンドボックスに入らない。2026-12-08 に確認済み（付与、`--profile` での実行、自動更新、期限での削除、`boto3`、Node）。未確認: ロールの権限を超える操作が、拒否されること（このアプリでは、試していない）
 - [x] 上記の GitLab 版（GitLab のトークンをそのまま渡さず、権限を絞って渡せるか）を確認する。2026-11-15 に確認済み。結果:
   - 方式: gitlab kit（`docker.io/sbx/gitlab-kit`）と、きめ細かいパーソナルアクセストークン（fine-grained PAT）を使う。トークンは `sbx secret set gitlab --sandbox <サンドボックス名>` で登録する
   - トークンの値はサンドボックスに入らない（`GITLAB_TOKEN` は仮の値 `proxy-…`）。プロキシが本物に差し替える
