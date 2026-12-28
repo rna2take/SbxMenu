@@ -7,9 +7,9 @@ Docker Sandboxes（`sbx`）のサンドボックスを、Mac のメニューバ�
 | 機能 | 状態 |
 |---|---|
 | 通信の承認（Claude が MCP で頼む。許可は、時間を選べる） | 動作確認済み（2026-12-08。承認、メッセージ、パス・メソッドの範囲、ワイルドカード、時間つきの許可の自動取り消し）。ログアウトの案内も、確認済み（2026-12-17） |
-| MCP サーバー（橋渡しと、アプリ） | 動作確認済み（2026-12-08）。ツールの処理の変更は、アプリの再起動だけで反映される |
+| MCP サーバー（橋渡しと、アプリ） | 動作確認済み（2026-12-08）。ツールの処理の変更は、アプリの再起動だけで反映される。`.app` 化（`/Applications` に設置。MCP の登録も、そこを指す）も、確認済み（2026-12-29） |
 | AWS の認証情報の付与（Claude が、プロファイル名とロールを指定。承認して、サンドボックスの AWS のプロファイルに書く） | 動作確認済み（2026-12-08。付与、`--profile` での実行、自動更新、付与の終了時の削除、`boto3` での利用と鍵の読み直し）。`boto3` 以外の SDK は、未確認 |
-| 通知センター対応、自動起動、パス単位のブロック | 未着手。設計は `BACKLOG.md` |
+| 通知センター対応、ログイン時の自動起動 | 未着手。設計は `BACKLOG.md` |
 
 ## 通信の承認
 
@@ -125,13 +125,26 @@ Docker Sandboxes（`sbx`）のサンドボックスを、Mac のメニューバ�
 
 必要なもの: Swift（Xcode、または Command Line Tools）、`sbx` コマンド
 
+### アプリ（.app）として、入れる（おすすめ）
+
 ```
 cd app/SbxMenu
+scripts/build-app.sh --install     # ビルドして、/Applications/SbxMenu.app に入れる
+open /Applications/SbxMenu.app
+```
+
+- `scripts/build-app.sh` は、ビルドのあと、`.build/app/SbxMenu.app` を作る（`--install` なしなら、ここまで）。アプリの識別子は `local.sbxmenu`、Dock には、アイコンを、出さない（メニューバーだけ）、macOS 13 以上、簡易署名（ad-hoc）つき
+- `--install` で、`/Applications/SbxMenu.app` に、コピーする。**アプリが、動いていると、置き換えられない。** 先に、メニューバーの「終了」で、止める
+- **`/Applications` に置く理由:** プロジェクトのフォルダ（`.build/`）は、サンドボックスと、共有されていて、サンドボックスの中の Claude が、書き換えられる。MCP の橋渡しの実行ファイルは、Mac で、あなたの権限で、動く。`/Applications` なら、サンドボックスから、見えない
+
+### 開発中に、直接、動かす
+
+```
 swift build -c release
 .build/release/SbxMenu
 ```
 
-ターミナルから起動した場合は、ターミナルを閉じるとアプリも終わる。
+ターミナルから起動した場合は、ターミナルを閉じるとアプリも終わる。この場合の実行ファイルは、共有フォルダの中にある。
 
 ## MCP サーバーとしての使い方（状況の問い合わせ）
 
@@ -158,7 +171,7 @@ Claude ─▶ sbx のゲートウェイ ─▶ 橋渡し（SbxMenu --mcp）─�
 サンドボックスごとに、別名で登録して、そのサンドボックスにだけ付ける（`app/SbxMenu` の中で実行する）。
 
 ```
-sbx mcp add status-<名前> --command "$PWD/.build/release/SbxMenu" --args "--mcp,--sandbox,<名前>"
+sbx mcp add status-<名前> --command /Applications/SbxMenu.app/Contents/MacOS/SbxMenu --args "--mcp,--sandbox,<名前>"
 sbx mcp load status-<名前> --sandbox <名前>
 ```
 
