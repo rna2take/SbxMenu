@@ -14,8 +14,9 @@ enum McpHandler {
     static let awsTool = "sbxmenu_request_aws_credentials"
     static let networkTool = "sbxmenu_request_network_access"
 
-    // 承認を待つ時間。Claude の側が、先に諦めないよう、長すぎない時間にする
-    static let approvalTimeout: TimeInterval = 100
+    // 承認を待つ時間（設定の approvalTimeoutSeconds。省略すると 100 秒）。
+    // Claude の側が、先に諦めると、返事が届かないので、長くしすぎないこと
+    static var approvalTimeout: TimeInterval { Config.approvalTimeout }
 
     // 1 件のメッセージを処理して、返事を返す（通知には、nil）。
     // ツールの処理は、承認を待つ間、スレッドを止める。呼ぶのは、メインスレッド以外から

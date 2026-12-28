@@ -12,6 +12,7 @@ struct Config: Codable {
     let awsRegion: String?              // サンドボックスに設定する AWS_REGION。省略すると設定しない
     let defaultGrantMinutes: Int?       // 「常に許可」のときの、付与の時間（分）。省略すると 60
     let grantMinutesOptions: [Int]?     // 承認ウィンドウで選べる、付与の時間（分）。省略すると 15, 60, 480
+    let approvalTimeoutSeconds: Int?    // 承認を待つ時間（秒）。省略すると 100。過ぎると、頼みを取り下げる。0 以下は、待ち続ける
 
     static var directory: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -56,6 +57,12 @@ struct Config: Codable {
 
     var minutesOptions: [Int] { grantMinutesOptions ?? [15, 60, 480] }
     var defaultMinutes: Int { defaultGrantMinutes ?? 60 }
+
+    // 承認を待つ時間（秒）。省略、または、設定ファイルを読めないときは、100 秒。0 以下は、答えが来るまで待ち続ける
+    static var approvalTimeout: TimeInterval {
+        if let seconds = (try? load())?.approvalTimeoutSeconds { return TimeInterval(seconds) }
+        return 100
+    }
 
     // 時間の表示（15 分、1 時間、8 時間）
     static func label(minutes: Int) -> String {

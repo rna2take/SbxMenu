@@ -46,7 +46,9 @@ enum ApprovalBridge {
                 semaphore.signal()
             }
         }
-        if semaphore.wait(timeout: .now() + timeout) == .timedOut {
+        // 0 以下は、答えが来るまで、待ち続ける
+        let limit: DispatchTime = timeout > 0 ? .now() + timeout : .distantFuture
+        if semaphore.wait(timeout: limit) == .timedOut {
             DispatchQueue.main.async { cancel() }
         }
         return box.get()
