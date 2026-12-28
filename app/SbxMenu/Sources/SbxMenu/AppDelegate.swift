@@ -53,6 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.awsError = "AWS の鍵の更新に失敗（\(name)）: \(error)"
             self?.updateDisplay()
         }
+        // 存在しないサンドボックスの「常に許可」を消す（確実に読めたときだけ）
+        DispatchQueue.global().async {
+            if let existing = SandboxLister.existingNames() {
+                _ = AlwaysAllowStore.prune(existing: existing)
+            }
+        }
+
         grants.start()
 
         networkGrants.onError = { [weak self] name, error in

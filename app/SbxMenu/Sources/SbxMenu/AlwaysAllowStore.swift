@@ -37,6 +37,16 @@ enum AlwaysAllowStore {
         save(load().filter { $0 != entry })
     }
 
+    // 存在しないサンドボックスの記録を消す。消した記録を返す。
+    // 名前が同じ、新しいサンドボックスに、前の「常に許可」が、効いてしまわないようにするため
+    static func prune(existing: Set<String>) -> [AlwaysAllowEntry] {
+        let entries = load()
+        let kept = entries.filter { existing.contains($0.sandbox) }
+        let removed = entries.filter { !existing.contains($0.sandbox) }
+        if !removed.isEmpty { save(kept) }
+        return removed
+    }
+
     private static func save(_ entries: [AlwaysAllowEntry]) {
         try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(entries) else { return }

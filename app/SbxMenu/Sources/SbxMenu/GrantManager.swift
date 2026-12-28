@@ -113,7 +113,9 @@ final class GrantManager {
                 try SandboxEnv.removeProfile(sandbox: sandbox, profile: profile)
                 DispatchQueue.main.async { completion?(nil) }
             } catch {
-                DispatchQueue.main.async { completion?(error) }
+                // サンドボックスが、すでに、無いときは、消すものが、無いので、成功として扱う
+                let gone = SandboxLister.isGone(sandbox)
+                DispatchQueue.main.async { completion?(gone ? nil : error) }
             }
         }
     }
@@ -163,9 +165,15 @@ final class GrantManager {
                     self.scheduleNext()
                 }
             } catch {
+                // サンドボックスが、無くなっているときは、記録を捨てる（更新を、続けない）
+                let gone = SandboxLister.isGone(grant.sandbox)
                 DispatchQueue.main.async {
                     self.renewing.remove(key)
-                    self.onError?(grant.sandbox, error)
+                    if gone {
+                        self.grants.removeValue(forKey: key)
+                    } else {
+                        self.onError?(grant.sandbox, error)
+                    }
                     self.scheduleNext()   // 失敗したときは、30 秒後に、再試行する
                 }
             }

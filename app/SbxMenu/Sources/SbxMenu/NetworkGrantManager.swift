@@ -183,10 +183,12 @@ final class NetworkGrantManager {
                 let reason = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
                 // ルールが、すでに無い場合（手で消した場合など）も、記録からは外す
                 let alreadyGone = reason.lowercased().contains("not found")
+                // サンドボックスごと、無くなっているときも、記録から外す（ルールは、サンドボックスと、一緒に、無くなる）
+                let sandboxGone = (result.status != 0 && !alreadyGone) ? SandboxLister.isGone(rule.sandbox) : false
 
                 DispatchQueue.main.async {
                     self.removing.remove(key)
-                    if result.status == 0 || alreadyGone {
+                    if result.status == 0 || alreadyGone || sandboxGone {
                         self.rules.removeAll { $0.ruleId == rule.ruleId && $0.sandbox == rule.sandbox }
                         self.save()
                     } else {

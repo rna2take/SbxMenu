@@ -161,13 +161,30 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         DispatchQueue.global().async {
             do {
                 let list = try SandboxLister.list()
-                DispatchQueue.main.async { self.applySandboxes(list) }
+                let existing = SandboxLister.existingNames()   // 確実に読めたときだけ、値が入る
+                DispatchQueue.main.async {
+                    self.applySandboxes(list)
+                    self.pruneAlwaysAllow(existing: existing)
+                }
             } catch {
                 DispatchQueue.main.async {
                     self.messageLabel.stringValue = "サンドボックスの一覧を取れません: \(error)"
                 }
             }
         }
+    }
+
+    // 存在しないサンドボックスの「常に許可」を消す（同じ名前の、新しいサンドボックスに、効いてしまわないため）。
+    // 一覧が、確実に、読めなかったとき（existing が nil）は、何も消さない
+    private func pruneAlwaysAllow(existing: Set<String>?) {
+        guard let existing = existing else { return }
+        let removed = AlwaysAllowStore.prune(existing: existing)
+        guard !removed.isEmpty else { return }
+        alwaysEntries = AlwaysAllowStore.load()
+        alwaysTable.reloadData()
+        let names = Set(removed.map { $0.sandbox }).sorted().joined(separator: "、")
+        messageLabel.stringValue = "存在しないサンドボックス（\(names)）の「常に許可」を、\(removed.count) 件、消しました。"
+        updateButtons()
     }
 
     private func applySandboxes(_ list: [Sandbox]) {
