@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         networkGrants.start()
 
         // MCP の頼みを受ける（橋渡しのプロセスから、ソケットで届く）
+        ApprovalBridge.onSandboxActive = { [weak self] name in self?.grants.sandboxBecameActive(name) }
         ApprovalBridge.awsMonitor = awsRequestMonitor
         ApprovalBridge.networkMonitor = networkRequestMonitor
         socketServer.start()

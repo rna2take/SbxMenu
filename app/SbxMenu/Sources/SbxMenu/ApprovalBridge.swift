@@ -7,6 +7,9 @@ enum ApprovalBridge {
     static var networkMonitor: NetworkRequestMonitor?
     static var awsMonitor: AwsRequestMonitor?
 
+    // サンドボックスから、MCP の呼び出しが来たときの、通知（= そのサンドボックスは、動いている）。メインスレッドで呼ぶ
+    static var onSandboxActive: ((String) -> Void)?
+
     private final class Box {
         let lock = NSLock()
         var value: AwsResponse?

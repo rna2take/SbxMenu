@@ -137,6 +137,8 @@ final class AppSocketServer {
             let sandbox = envelope["sandbox"] as? String,
             let message = envelope["message"] as? [String: Any]
         {
+            // この呼び出しが来た = そのサンドボックスは、動いている。片づけ待ちを、消す機会にする
+            DispatchQueue.main.async { ApprovalBridge.onSandboxActive?(sandbox) }
             if let response = McpHandler.respond(to: message, sandbox: sandbox) {
                 out["response"] = response
             }

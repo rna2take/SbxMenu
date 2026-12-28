@@ -7,8 +7,14 @@ import AppKit
 //
 // 期限の処理は、定期的に調べずに、次に何かが起きる時刻（付与の終わり、鍵の更新の時刻）に、1 回だけ動くタイマーで行う。
 // Mac が、スリープから起きたときも、すぐに、確認する（スリープの間に、過ぎた期限を、取りこぼさないため）。
+//
+// 付与の記録（サンドボックス、プロファイル、ロール、付与の終わり、鍵の期限。鍵の値は、含まない）は、
+// ファイル（aws-grants.json）に保存する。アプリが、終了、または、落ちても、記録が残る。
+//   - 起動時: まだ有効な付与は、再開する。付与の終わりを過ぎたものは、「片づけ待ち」にする
+//   - 片づけ待ちは、そのサンドボックスから、MCP の呼び出しが来たとき（= 動いている）に、プロファイルを消す。
+//     止まっているサンドボックスを、起動してしまわないため、アプリの側からは、消しに行かない
 final class GrantManager {
-    struct Grant {
+    struct Grant: Codable {
         let sandbox: String
         let profile: String         // サンドボックスの中の、AWS のプロファイル名（Claude が指定する）
         let role: RoleConfig
@@ -29,9 +35,47 @@ final class GrantManager {
     private var renewing: Set<String> = []          // 更新の処理中のもの（二重に、始めないため）
     private var wakeObserver: NSObjectProtocol?
 
+    private var waiting: Set<String> = []           // サンドボックスが止まっていて、更新できないもの（動いたときに、再開する）
+    private var pendingCleanup: [Grant] = []        // 片づけ待ち（付与の終わりを過ぎた、または、消せなかったもの）
+    private var cleaning: Set<String> = []          // 片づけの処理中のもの
+
     var onError: ((String, Error) -> Void)?
 
+    private static var storeURL: URL {
+        Config.directory.appendingPathComponent("aws-grants.json")
+    }
+
+    // MARK: - 記録の保存と読み込み（鍵の値は、保存しない）
+
+    private func save() {
+        try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let all = Array(grants.values) + pendingCleanup
+        guard let data = try? encoder.encode(all) else { return }
+        try? data.write(to: GrantManager.storeURL, options: .atomic)
+    }
+
+    // 起動時に、記録を読む。まだ有効なものは、再開し、付与の終わりを過ぎたものは、片づけ待ちにする
+    private func load() {
+        guard let data = try? Data(contentsOf: GrantManager.storeURL) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let loaded = try? decoder.decode([Grant].self, from: data) else { return }
+        let now = Date()
+        for grant in loaded {
+            if grant.grantUntil > now {
+                grants[GrantManager.key(grant.sandbox, grant.profile)] = grant
+            } else {
+                pendingCleanup.append(grant)
+            }
+        }
+    }
+
     func start() {
+        load()
+        dropRecordsOfMissingSandboxes()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -43,7 +87,9 @@ final class GrantManager {
     // 次に、何かが起きる時刻（付与の終わり、または、鍵の更新を始める時刻）の、いちばん早いもの
     private func nextEventDate() -> Date? {
         var dates: [Date] = []
-        for grant in grants.values where !renewing.contains(GrantManager.key(grant.sandbox, grant.profile)) {
+        for grant in grants.values {
+            let key = GrantManager.key(grant.sandbox, grant.profile)
+            if renewing.contains(key) || waiting.contains(key) { continue }
             dates.append(grant.grantUntil)
             dates.append(grant.keyExpiration.addingTimeInterval(-GrantManager.renewMargin(grant)))
         }
@@ -94,6 +140,10 @@ final class GrantManager {
                         sandbox: sandbox, profile: profile, role: role,
                         grantUntil: until, keyExpiration: credentials.expiration
                     )
+                    // 同じ組み合わせの、古い「片づけ待ち」は、新しい付与で、置き換わる（新しいプロファイルを、消さないため）
+                    self.pendingCleanup.removeAll { $0.sandbox == sandbox && $0.profile == profile }
+                    self.waiting.remove(GrantManager.key(sandbox, profile))
+                    self.save()
                     self.scheduleNext()
                     completion(nil)
                 }
@@ -106,16 +156,103 @@ final class GrantManager {
     // 停止する。プロファイルを消して、更新をやめる。
     // すでに発行した鍵は、期限まで使える（取り消せない）
     func stop(sandbox: String, profile: String, completion: ((Error?) -> Void)? = nil) {
-        grants.removeValue(forKey: GrantManager.key(sandbox, profile))
+        let record = grants.removeValue(forKey: GrantManager.key(sandbox, profile))
+        save()
         scheduleNext()
         DispatchQueue.global().async {
+            // sbx exec は、止まっているサンドボックスを、起動してしまう。動いているときだけ、実行する
+            switch SandboxLister.state(of: sandbox) {
+            case .running:
+                break
+            case .missing:
+                DispatchQueue.main.async { completion?(nil) }   // サンドボックスが無い: 消すものが無い
+                return
+            case .notRunning, .unknown:
+                // 動いていない（または、読めない）: 起動せずに、「片づけ待ち」にする。動いたときに、消す
+                DispatchQueue.main.async {
+                    if let record = record {
+                        self.pendingCleanup.append(record)
+                        self.save()
+                    }
+                    completion?(nil)
+                }
+                return
+            }
             do {
                 try SandboxEnv.removeProfile(sandbox: sandbox, profile: profile)
                 DispatchQueue.main.async { completion?(nil) }
             } catch {
                 // サンドボックスが、すでに、無いときは、消すものが、無いので、成功として扱う
                 let gone = SandboxLister.isGone(sandbox)
-                DispatchQueue.main.async { completion?(gone ? nil : error) }
+                DispatchQueue.main.async {
+                    // 消せなかったときは、「片づけ待ち」に、残す（そのサンドボックスから、MCP の呼び出しが来たときに、再び、消す）
+                    if !gone, let record = record {
+                        self.pendingCleanup.append(record)
+                        self.save()
+                    }
+                    completion?(gone ? nil : error)
+                }
+            }
+        }
+    }
+
+    // MARK: - 片づけ待ち（付与の終わりを過ぎて、まだ、プロファイルを消せていないもの）
+
+    // 存在しないサンドボックスの記録を、捨てる（確実に読めたときだけ）。起動時に、バックグラウンドで行う
+    private func dropRecordsOfMissingSandboxes() {
+        DispatchQueue.global().async {
+            guard let existing = SandboxLister.existingNames() else { return }
+            DispatchQueue.main.async {
+                let before = self.grants.count + self.pendingCleanup.count
+                self.grants = self.grants.filter { existing.contains($0.value.sandbox) }
+                self.pendingCleanup.removeAll { !existing.contains($0.sandbox) }
+                if self.grants.count + self.pendingCleanup.count != before {
+                    self.save()
+                    self.scheduleNext()
+                }
+            }
+        }
+    }
+
+    // そのサンドボックスから、MCP の呼び出しが来た（= 動いている）。
+    // 止まっていて、待っていた更新を、再開し、片づけ待ちの、プロファイルを、消す
+    func sandboxBecameActive(_ sandbox: String) {
+        let resumed = waiting.filter { $0.hasPrefix(sandbox + "\u{1F}") }
+        if !resumed.isEmpty {
+            waiting.subtract(resumed)
+            tick()
+        }
+        cleanupPending(for: sandbox)
+    }
+
+    private func cleanupPending(for sandbox: String) {
+        let items = pendingCleanup.filter { $0.sandbox == sandbox }
+        guard !items.isEmpty else { return }
+        for record in items {
+            let key = GrantManager.key(record.sandbox, record.profile)
+            if cleaning.contains(key) { continue }
+            // 同じ組み合わせの、新しい付与が、今、有効なら、消さない（新しいプロファイルを、消してしまうため）
+            if grants[key] != nil {
+                pendingCleanup.removeAll { $0.sandbox == record.sandbox && $0.profile == record.profile }
+                save()
+                continue
+            }
+            cleaning.insert(key)
+            DispatchQueue.global().async {
+                let succeeded: Bool
+                do {
+                    try SandboxEnv.removeProfile(sandbox: record.sandbox, profile: record.profile)
+                    succeeded = true
+                } catch {
+                    succeeded = SandboxLister.isGone(record.sandbox)
+                }
+                DispatchQueue.main.async {
+                    self.cleaning.remove(key)
+                    if succeeded {
+                        self.pendingCleanup.removeAll { $0.sandbox == record.sandbox && $0.profile == record.profile }
+                        self.save()
+                    }
+                }
             }
         }
     }
@@ -125,7 +262,8 @@ final class GrantManager {
     private func tick() {
         let now = Date()
         for (_, grant) in grants {
-            if renewing.contains(GrantManager.key(grant.sandbox, grant.profile)) { continue }
+            let key = GrantManager.key(grant.sandbox, grant.profile)
+            if renewing.contains(key) || waiting.contains(key) { continue }
             if now >= grant.grantUntil {
                 let name = grant.sandbox
                 stop(sandbox: name, profile: grant.profile) { error in
@@ -146,6 +284,21 @@ final class GrantManager {
         let key = GrantManager.key(grant.sandbox, grant.profile)
         renewing.insert(key)
         DispatchQueue.global().async {
+            // sbx exec は、止まっているサンドボックスを、起動してしまう。動いているときだけ、更新する
+            let state = SandboxLister.state(of: grant.sandbox)
+            if state != .running {
+                DispatchQueue.main.async {
+                    self.renewing.remove(key)
+                    if state == .missing {
+                        self.grants.removeValue(forKey: key)   // サンドボックスが無い: 記録を捨てる
+                        self.save()
+                    } else {
+                        self.waiting.insert(key)               // 動いたとき（MCP の呼び出しが来たとき）に、再開する
+                    }
+                    self.scheduleNext()
+                }
+                return
+            }
             do {
                 let credentials = try GrantManager.issue(
                     role: grant.role, sandbox: grant.sandbox, config: config,
@@ -160,6 +313,7 @@ final class GrantManager {
                     if var current = self.grants[key], current.role.arn == grant.role.arn {
                         current.keyExpiration = credentials.expiration
                         self.grants[key] = current
+                        self.save()
                     }
                     self.renewing.remove(key)
                     self.scheduleNext()
@@ -171,6 +325,7 @@ final class GrantManager {
                     self.renewing.remove(key)
                     if gone {
                         self.grants.removeValue(forKey: key)
+                        self.save()
                     } else {
                         self.onError?(grant.sandbox, error)
                     }

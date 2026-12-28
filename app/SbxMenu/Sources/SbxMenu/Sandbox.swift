@@ -58,10 +58,9 @@ enum SandboxLister {
         return sandboxes
     }
 
-    // 今、存在する、サンドボックスの名前。**確実に読めたときだけ**返す。
-    // sbx ls が失敗した、出力が読めない、名前が取れない項目がある、のいずれかなら、nil（呼び出し側は、何も消さない）。
+    // sbx ls --json の項目（配列）。**確実に読めたときだけ**返す（失敗、読めない、読めない項目がある → nil）。
     // 出力の形が、変わったときに、全部を「存在しない」と、誤って判断して、記録を消さないための、用心
-    static func existingNames() -> Set<String>? {
+    private static func readItems() -> [[String: Any]]? {
         let result = Shell.run("sbx ls --json")
         guard result.status == 0 else { return nil }
 
@@ -84,19 +83,40 @@ enum SandboxLister {
             }
         }
         guard !items.isEmpty else { return nil }   // 空でない出力から、1 件も読めない = 読めていない
+        for item in items where findName(in: item) == nil { return nil }
+        return items
+    }
 
-        var names = Set<String>()
-        for item in items {
-            guard let name = findName(in: item) else { return nil }
-            names.insert(name)
-        }
-        return names
+    // 今、存在する、サンドボックスの名前。読めなかったときは nil（呼び出し側は、何も消さない）
+    static func existingNames() -> Set<String>? {
+        guard let items = readItems() else { return nil }
+        return Set(items.compactMap { findName(in: $0) })
     }
 
     // そのサンドボックスが、確実に、存在しない（一覧が、読めて、載っていない）ときだけ true
     static func isGone(_ name: String) -> Bool {
         guard let names = existingNames() else { return false }
         return !names.contains(name)
+    }
+
+    enum State {
+        case running     // 動いている
+        case notRunning  // 止まっている（status が running 以外）
+        case missing     // 存在しない
+        case unknown     // 読めなかった
+    }
+
+    // サンドボックスの状態。sbx ls --json の "status" を読む（実際の出力で確認した値: "running"、"stopped"）。
+    // sbx exec は、止まっているサンドボックスを、起動してしまうため、実行の前に、確認するのに使う
+    static func state(of name: String) -> State {
+        guard let items = readItems() else { return .unknown }
+        guard let item = items.first(where: { findName(in: $0) == name }) else { return .missing }
+        for key in item.keys.sorted() where key.lowercased() == "status" {
+            if let value = item[key] as? String {
+                return value.lowercased() == "running" ? .running : .notRunning
+            }
+        }
+        return .unknown
     }
 
     private static func findName(in item: [String: Any]) -> String? {
