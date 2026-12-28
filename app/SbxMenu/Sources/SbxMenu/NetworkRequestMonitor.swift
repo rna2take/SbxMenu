@@ -29,6 +29,14 @@ final class NetworkRequestMonitor {
         handle(request)
     }
 
+    // メニューに並べる、答え待ちの頼み（id と表示名）
+    var pendingItems: [(id: String, title: String)] {
+        windows.map { id, controller in
+            let hosts = controller.request.targets.map { $0.host }.joined(separator: "、")
+            return (id, "通信: \(controller.request.sandbox)（\(hosts)）")
+        }.sorted { $0.title < $1.title }
+    }
+
     // 通知がクリックされたとき、その頼みのウィンドウを前面に出す
     func bringToFront(id: String) {
         windows[id]?.show()

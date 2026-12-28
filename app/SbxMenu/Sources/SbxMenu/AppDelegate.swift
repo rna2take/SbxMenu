@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let socketServer = AppSocketServer()
 
     // あなたの答えを待っている、Claude の頼み（承認ウィンドウ）の数。頼みが来た、答えた、取り下げられたとき、に、イベントで変わる
+    private static let pendingItemTag = 9001
     private var pendingCount = 0
     private var signInError: String?     // sbx がログアウトされているときの案内（メニューを開いたときに確認する）
     private var awsError: String?
@@ -138,8 +139,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // メニューを開くたびに、状態を読み直す（システム設定で、変えられた場合に、合わせるため）
     func menuNeedsUpdate(_ menu: NSMenu) {
+        updatePendingItems(in: menu)
         updateLoginItem()
         checkSignIn()
+    }
+
+    // 答えを待っている頼みを、メニューに並べる（押すと、その承認ウィンドウが前面に出る）
+    private func updatePendingItems(in menu: NSMenu) {
+        for item in menu.items where item.tag == AppDelegate.pendingItemTag { menu.removeItem(item) }
+        let items = awsRequestMonitor.pendingItems.map { (id: $0.id, title: $0.title) }
+            + networkRequestMonitor.pendingItems.map { (id: $0.id, title: $0.title) }
+        var index = 1
+        for entry in items {
+            let item = NSMenuItem(title: "許可待ち: " + entry.title, action: #selector(openPending(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = AppDelegate.pendingItemTag
+            item.representedObject = entry.id
+            menu.insertItem(item, at: index)
+            index += 1
+        }
+    }
+
+    @objc private func openPending(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        awsRequestMonitor.bringToFront(id: id)
+        networkRequestMonitor.bringToFront(id: id)
     }
 
     // sbx がログアウトされていないかを、メニューを開いたときに、確認する（定期的には、確認しない）
