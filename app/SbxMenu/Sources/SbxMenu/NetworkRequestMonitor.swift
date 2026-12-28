@@ -17,6 +17,8 @@ final class NetworkRequestMonitor {
 
     // あなたの答えを待っている、承認ウィンドウの数。変わったときに、呼ばれる（メニューバーの件数に使う）
     var onCountChanged: ((Int) -> Void)?
+    // 答えられないまま、取り下げた頼み（時間切れなど）。表示用の文を渡す
+    var onExpired: ((String) -> Void)?
     var pendingCount: Int { windows.count }
 
     init(grants: NetworkGrantManager) {
@@ -47,6 +49,14 @@ final class NetworkRequestMonitor {
         completions.removeValue(forKey: id)
         if let controller = windows.removeValue(forKey: id) {
             controller.closeBecauseResolvedElsewhere()
+            // 答えられないまま取り下げた。ウィンドウと通知は消えるので、新しい通知で知らせる（残る）
+            let hosts = controller.request.targets.map { $0.host }.joined(separator: "、")
+            onExpired?("通信: \(controller.request.sandbox)（\(hosts)）")
+            RequestNotifier.shared.post(
+                id: "expired-" + id,
+                title: "通信の許可の頼みが、時間切れで取り下げられました",
+                body: "サンドボックス「\(controller.request.sandbox)」の Claude の頼み（\(hosts)）。Claude の確認に、答えてください"
+            )
         }
     }
 

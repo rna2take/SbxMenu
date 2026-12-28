@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // あなたの答えを待っている、Claude の頼み（承認ウィンドウ）の数。頼みが来た、答えた、取り下げられたとき、に、イベントで変わる
     private static let pendingItemTag = 9001
+    // 答えられないまま取り下げた頼み（時間切れなど）。メニューを開いて、閉じると、消える
+    private var expired: [String] = []
     private var pendingCount = 0
     private var signInError: String?     // sbx がログアウトされているときの案内（メニューを開いたときに確認する）
     private var awsError: String?
@@ -47,6 +49,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.pendingCount = self.awsRequestMonitor.pendingCount + self.networkRequestMonitor.pendingCount
             self.updateDisplay()
         }
+        let onExpired: (String) -> Void = { [weak self] text in
+            self?.expired.append(text)
+            self?.updateDisplay()
+        }
+        awsRequestMonitor.onExpired = onExpired
+        networkRequestMonitor.onExpired = onExpired
         awsRequestMonitor.onCountChanged = updateCount
         networkRequestMonitor.onCountChanged = updateCount
 
@@ -92,15 +100,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - メニューバーの表示
 
     private func updateDisplay() {
-        if let message = signInError ?? awsError {
-            statusItem.button?.title = "sbx ⚠"
+        // アイコン: sbx、⚠（エラー）、答え待ちの件数、⏱ と時間切れの件数（メニューを開いて、閉じるまで）。
+        // エラーがあっても、件数と ⏱ は隠さない（頼みを見逃さないため）
+        let error = signInError ?? awsError
+        var title = "sbx"
+        if error != nil { title += " ⚠" }
+        if pendingCount > 0 { title += " \(pendingCount)" }
+        if !expired.isEmpty { title += " ⏱\(expired.count)" }
+        statusItem.button?.title = title
+
+        if let message = error {
             statusLine.title = message
-        } else if pendingCount > 0 {
-            statusItem.button?.title = "sbx \(pendingCount)"
-            statusLine.title = "許可待ち（Claude の頼み）: \(pendingCount) 件"
         } else {
-            statusItem.button?.title = "sbx"
-            statusLine.title = "許可待ちはありません"
+            let expiredNote = expired.isEmpty ? "" : "（時間切れで取り下げた頼み: \(expired.count) 件）"
+            statusLine.title = (pendingCount > 0 ? "許可待ち（Claude の頼み）: \(pendingCount) 件" : "許可待ちはありません") + expiredNote
         }
     }
 
@@ -158,6 +171,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.insertItem(item, at: index)
             index += 1
         }
+        for text in expired {
+            let item = NSMenuItem(title: "時間切れで取り下げた頼み: " + text, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            item.tag = AppDelegate.pendingItemTag
+            menu.insertItem(item, at: index)
+            index += 1
+        }
+    }
+
+    // メニューを閉じたら、時間切れの表示を消す（メニューで、見たことになるため）
+    func menuDidClose(_ menu: NSMenu) {
+        guard !expired.isEmpty else { return }
+        expired.removeAll()
+        updateDisplay()
     }
 
     @objc private func openPending(_ sender: NSMenuItem) {

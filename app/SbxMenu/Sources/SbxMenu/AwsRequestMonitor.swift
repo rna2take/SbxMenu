@@ -17,6 +17,8 @@ final class AwsRequestMonitor {
 
     // あなたの答えを待っている、承認ウィンドウの数。変わったときに、呼ばれる（メニューバーの件数に使う）
     var onCountChanged: ((Int) -> Void)?
+    // 答えられないまま、取り下げた頼み（時間切れなど）。表示用の文を渡す
+    var onExpired: ((String) -> Void)?
     var pendingCount: Int { windows.count }
 
     init(grants: GrantManager) {
@@ -46,6 +48,13 @@ final class AwsRequestMonitor {
         completions.removeValue(forKey: id)
         if let controller = windows.removeValue(forKey: id) {
             controller.closeBecauseResolvedElsewhere()
+            // 答えられないまま取り下げた。ウィンドウと通知は消えるので、新しい通知で知らせる（残る）
+            onExpired?("AWS: \(controller.request.sandbox)（プロファイル \(controller.request.profile)）")
+            RequestNotifier.shared.post(
+                id: "expired-" + id,
+                title: "AWS の認証情報の頼みが、時間切れで取り下げられました",
+                body: "サンドボックス「\(controller.request.sandbox)」の Claude の頼み（ロール \(controller.request.role)）。Claude の確認に、答えてください"
+            )
         }
     }
 
