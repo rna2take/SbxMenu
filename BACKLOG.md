@@ -97,7 +97,7 @@
   - **プロジェクト単位の支出の上限（AWS Settings）:** https://docs.aws.amazon.com/accounts/latest/reference/create-spend-limit.html 原文: "Spend limits are at the project level."。原文: "AWS pauses your project and stops all resources."。有料プランが必要（原文: "You must be on a Paid Plan to create a spend limit."）。最低額は、$20 以上、または、見込みの支出の、大きいほう
   - **Bedrock のプリンシパル単位の追跡と上限（AWS 公式ブログ、2026-11-12）:** https://aws.amazon.com/blogs/machine-learning/tokenomics-at-scale-track-and-cap-amazon-bedrock-spend-per-iam-principal-with-cur-2-0-and-aws-budgets/ 原文: "Create an AWS Budget scoped to Amazon Bedrock and filtered to one identity or tag value, then attach a budget action that applies a Deny IAM policy when the threshold is crossed."。タグの反映は、最大 24 時間 + 最大 24 時間（原文: "It might take up to 24 hours for a newly applied tag key to appear for activation, then up to another 24 hours after you activate it before it begins populating billing data."）。遡っては、適用されない
   - 取得の方法: ブログ本文は、WebFetch では、読めず、`curl` で、HTML を取得して、本文を抽出した。AWS Budgets のページは、WebFetch で取得（WebFetch は、小さなモデルが、ページを読んで答える仕組みのため、引用は、原文そのものでは、ない可能性がある）
-  - 未確認: あなたの AWS のアカウントのプラン（有料か）。上記の機能の、実際の動作
+  - 未確認: AWS のアカウントのプラン（有料か）。上記の機能の、実際の動作
 - [x] サンドボックスの初期セットアップ（デフォルトで plugin を導入する、特定のリポジトリを clone する など）ができる機能があるか確認する。2026-12-08 に、公式ドキュメントで確認済み（動かしては、いない）。結果:
   - **環境ファイル（`sbxenv.yaml`、`sbx env run` / `create`）。実験的な機能（コマンドと形式が変わる可能性がある、とドキュメントにある）:** エージェント、ワークスペース、kit、環境変数、ポート、認証情報、MCP サーバーを、1 つのファイルに書ける。作成のときに、適用される
     - `lifecycle`（`initialize`、`postCreate`、`preRemove`）は、**Mac 側で、ユーザーの権限で動く**コマンド。サンドボックスの中では、動かない。リポジトリの clone などに使える
@@ -110,7 +110,7 @@
   - `sbx mcp inspect` で、環境ファイルから登録した MCP は、`Sandbox:` と `Environment:` が付き、そのサンドボックス専用になる
   - 環境ファイルの置き場所: サンドボックスに、マウントされていない場所に置く（今回は、`sbx_sandbox` の隣の `sbxenv-test` フォルダ。サンドボックスからは、見えない）
   - **未確認:** plugin（Claude Code の plugin）を自動で入れる専用の機能は、ドキュメントの範囲では、見つかっていない。`lifecycle`（Mac 側のコマンド）、`kits`、`secrets` などは、動かしていない。今のサンドボックス（`sbx run … --kit` で作成）を、環境ファイルの形に置き換えられるか。ツールの名前、説明文、引数を変えたときに、環境ファイル側で、付け直しが要らなくなるか
-  - **安全上の注意（未対応）:** MCP の実行ファイル（`app/SbxMenu/.build/release/SbxMenu`）が、書き込み可能なマウント（`sbx_sandbox`）の中にある。サンドボックスの中の Claude が、書き換えられる可能性があり、書き換えられると、次の起動で、Mac 側で、ユーザーの権限で動く。sbx も、実行ファイルを、書き込めるマウントの外に置くよう、警告している。手で登録した MCP（`sbx mcp add`）も、同じ状況。**解消の方針:** `.app` を `/Applications` に入れ、MCP の登録も、そこを指す（上の CI/CD は保留中。それまでは、開発中の状態の注意として、残す）
+  - **安全上の注意（解消済み。2026-12-29）:** 以前は、MCP の実行ファイル（`app/SbxMenu/.build/release/SbxMenu`）が、書き込み可能なマウント（`sbx_sandbox`）の中にあり、サンドボックスの中の Claude が、書き換えられる可能性があった（書き換えられると、次の起動で、Mac 側で、ユーザーの権限で動く。sbx も、実行ファイルを、書き込めるマウントの外に置くよう、警告している）。`.app` を `/Applications` に入れ、MCP の登録も、そこを指すようにして、解消した。開発中に、`.build/` から直接動かす場合は、同じ状況になる
 
 ## 動作確認
 
@@ -126,6 +126,7 @@
 - [x] スキルの整備（`CLAUDE.md` の内容をスキルに移すかを含めて決める）。2026-12-29 に決定: **スキルには移さない**。Claude からアプリへの問い合わせは、MCP のツールで実現済み（当初の「スキルから問い合わせる」案は、MCP に置き換わった）。`CLAUDE.md` のうち、MCP のツールの使い方（通信の頼み方、AWS の認証情報の頼み方）は、MCP の説明（instructions）に同じ内容があったため、`CLAUDE.md` から削除した。サンドボックスに関する説明と、開発の注意は、`CLAUDE.md` に残した。確認済み（2026-12-29）: MCP の説明（instructions）の変更は、アプリの再起動と、新しいセッションだけでは、反映されず、MCP の付け直し（`sbx mcp unload` / `rm` / `add` / `load`）で反映された。未確認: MCP の説明が、`CLAUDE.md` と同じ程度に守られること
 - [x] git 管理する（ローカル）。2026-11-14 に `git init` して最初のコミットを作成済み。作者は `local <local@localhost>`
 - [ ] リモートに push する。先に、トークンの権限を絞って渡せるかを確認する（「調査」の AWS・GitLab の項目。GitHub に push する場合も同じ確認をする）
+  - 送り先は **GitHub**。公開か非公開かは、未決定。GitHub のトークンの権限を、絞れるかの確認は、未実施
 - [x] AWS の一時的な認証情報を、サンドボックスごとに、指定したロールで自動発行して渡す。Mac アプリの機能として作る（下の「AWS の認証情報を自動で渡す仕組み」）。2026-12-08 に確認済み（AWS CLI）
 
 ## AWS の認証情報を自動で渡す仕組み
