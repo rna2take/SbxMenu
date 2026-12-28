@@ -49,6 +49,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         awsRequestMonitor.onCountChanged = updateCount
         networkRequestMonitor.onCountChanged = updateCount
 
+        // 通知: Claude の頼みを知らせる。クリックで、その承認ウィンドウを前面に出す
+        RequestNotifier.shared.onClick = { [weak self] id in
+            self?.awsRequestMonitor.bringToFront(id: id)
+            self?.networkRequestMonitor.bringToFront(id: id)
+        }
+        RequestNotifier.shared.start()
+
         grants.onError = { [weak self] name, error in
             self?.awsError = "AWS の鍵の更新に失敗（\(name)）: \(error)"
             self?.updateDisplay()

@@ -8,7 +8,10 @@ final class NetworkRequestMonitor {
 
     // 以下の状態は、メインスレッドだけで読み書きする
     private var windows: [String: NetworkApprovalWindowController] = [:] {
-        didSet { onCountChanged?(windows.count) }
+        didSet {
+            for id in Set(oldValue.keys).subtracting(windows.keys) { RequestNotifier.shared.remove(id: id) }
+            onCountChanged?(windows.count)
+        }
     }
     private var completions: [String: (AwsResponse) -> Void] = [:]
 
@@ -24,6 +27,11 @@ final class NetworkRequestMonitor {
     func submit(_ request: NetworkRequest, completion: @escaping (AwsResponse) -> Void) {
         completions[request.id] = completion
         handle(request)
+    }
+
+    // 通知がクリックされたとき、その頼みのウィンドウを前面に出す
+    func bringToFront(id: String) {
+        windows[id]?.show()
     }
 
     // 頼みの取り下げ（Claude の側が、待ちきれずに諦めたとき）。ウィンドウだけを閉じる
@@ -56,8 +64,13 @@ final class NetworkRequestMonitor {
             self?.windows.removeValue(forKey: request.id)
             self?.respond(request, allowed: false, "ユーザーが、答えずに、承認ウィンドウを閉じました。必要なら、ユーザーに、もう一度頼むかを、確認してください", note: "")
         }
+        // ウィンドウは、ここでは出さない。通知をクリックしたとき（bringToFront）に出す
         windows[request.id] = controller
-        controller.show()
+        RequestNotifier.shared.post(
+            id: request.id,
+            title: "通信の許可の頼み",
+            body: "サンドボックス「\(request.sandbox)」の Claude が、通信の許可を求めています"
+        )
     }
 
     private func respond(_ request: NetworkRequest, allowed: Bool, _ message: String, note: String) {

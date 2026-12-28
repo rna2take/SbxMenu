@@ -8,7 +8,10 @@ final class AwsRequestMonitor {
 
     // 以下の状態は、メインスレッドだけで読み書きする
     private var windows: [String: AwsApprovalWindowController] = [:] {
-        didSet { onCountChanged?(windows.count) }
+        didSet {
+            for id in Set(oldValue.keys).subtracting(windows.keys) { RequestNotifier.shared.remove(id: id) }
+            onCountChanged?(windows.count)
+        }
     }
     private var completions: [String: (AwsResponse) -> Void] = [:]
 
@@ -24,6 +27,11 @@ final class AwsRequestMonitor {
     func submit(_ request: AwsRequest, completion: @escaping (AwsResponse) -> Void) {
         completions[request.id] = completion
         handle(request)
+    }
+
+    // 通知がクリックされたとき、その頼みのウィンドウを前面に出す
+    func bringToFront(id: String) {
+        windows[id]?.show()
     }
 
     // 頼みの取り下げ（Claude の側が、待ちきれずに諦めたとき）。ウィンドウだけを閉じる
@@ -75,8 +83,13 @@ final class AwsRequestMonitor {
             self?.windows.removeValue(forKey: request.id)
             self?.deny(request, "ユーザーが、答えずに、承認ウィンドウを閉じました。必要なら、ユーザーに、もう一度頼むかを、確認してください")
         }
+        // ウィンドウは、ここでは出さない。通知をクリックしたとき（bringToFront）に出す
         windows[request.id] = controller
-        controller.show()
+        RequestNotifier.shared.post(
+            id: request.id,
+            title: "AWS の認証情報の頼み",
+            body: "サンドボックス「\(request.sandbox)」の Claude が、ロール「\(request.role)」を求めています"
+        )
     }
 
     private func execute(
