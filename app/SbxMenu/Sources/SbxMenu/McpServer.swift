@@ -15,7 +15,7 @@ enum McpServer {
     // 標準出力への書き込みを、直列にする（返事と、別スレッドからの通知が、混ざらないように）
     private static let outputLock = NSLock()
 
-    // アプリが動いているかの見張りの状態
+    // アプリが動いているかの見張りの状態（印を消すのは、見張りだけ。メッセージの送信の成功では、消さない）
     private static let stateLock = NSLock()
     private static var appIsDown = false
     private static var lastAppStart: Double?
@@ -56,7 +56,6 @@ enum McpServer {
             let envelope = LocalSocket.parse(line)
         else { return .appDown }
 
-        setAppDown(false)
         return .response(envelope["response"] as? [String: Any])
     }
 
@@ -89,8 +88,10 @@ enum McpServer {
         return ["jsonrpc": "2.0", "id": id, "result": result]
     }
 
-    // MARK: - アプリの見張り
+    // MARK: - アプリの見張り（常時接続）
     //
+    // アプリと、つなぎっぱなしにして、接続が、切れたこと（アプリの終了、再起動、落ちた）を、イベントとして、受け取る。
+    // アプリが、動いている間は、定期的な処理は、ない。アプリが、止まっている間だけ、再接続を、試す（5 秒おき）。
     // アプリが、止まっていた状態から戻ったとき、または、再起動されたとき（機能が、変わったかもしれない）に、
     // Claude に、ツールの一覧が変わったことを、知らせる（tools/list_changed）
 
@@ -103,42 +104,45 @@ enum McpServer {
     private static func startWatching() {
         let thread = Thread {
             while true {
-                Thread.sleep(forTimeInterval: 5)
-                checkApp()
+                if let fd = LocalSocket.connectToApp() {
+                    watch(fd)          // 切れるまで、ここで待つ
+                    close(fd)
+                    setAppDown(true)   // 切れた（アプリが、止まった）
+                    // すぐに、再接続を、試す（再起動が、速いとき、取りこぼさないため）
+                    continue
+                }
+                setAppDown(true)
+                Thread.sleep(forTimeInterval: 5)   // アプリが、止まっている間だけ、再接続を、試す
             }
         }
         thread.start()
     }
 
-    private static func checkApp() {
-        var started: Double?
-        if
-            let fd = LocalSocket.connectToApp(),
-            LocalSocket.writeLine(fd, "{\"hello\":true}")
-        {
-            if let line = LocalSocket.readLine(fd), let envelope = LocalSocket.parse(line) {
-                started = envelope["appStart"] as? Double
-            }
-            close(fd)
-        }
+    // つないだ接続で、アプリの起動時刻を、受け取り、そのあとは、接続が、切れるまで、待つ
+    private static func watch(_ fd: Int32) {
+        guard
+            LocalSocket.writeLine(fd, "{\"watch\":true}"),
+            let line = LocalSocket.readLine(fd),
+            let envelope = LocalSocket.parse(line),
+            let started = envelope["appStart"] as? Double
+        else { return }
 
         stateLock.lock()
         let wasDown = appIsDown
         let previous = lastAppStart
-        var notify = false
-        if let started = started {
-            // 止まっていた状態から戻った、または、起動時刻が変わった（再起動された）
-            notify = wasDown || (previous != nil && previous != started)
-            appIsDown = false
-            lastAppStart = started
-        } else {
-            appIsDown = true
-        }
+        // 止まっていた状態から戻った、または、起動時刻が変わった（再起動された）
+        let notify = wasDown || (previous != nil && previous != started)
+        appIsDown = false
+        lastAppStart = started
         stateLock.unlock()
 
         if notify {
             send(["jsonrpc": "2.0", "method": "notifications/tools/list_changed"])
         }
+
+        // アプリは、この接続に、何も送らない。接続が、切れる（read が 0 以下を返す）まで、待つ
+        var byte: UInt8 = 0
+        while read(fd, &byte, 1) > 0 {}
     }
 
     // MARK: - 出力

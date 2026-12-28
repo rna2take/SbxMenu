@@ -8,10 +8,10 @@ import Foundation
 //
 // 橋渡し → アプリ（1 行）:
 //   {"sandbox": "<名前>", "message": <MCP の JSON-RPC メッセージ>}
-//   {"hello": true}                           （アプリが動いているかの確認）
+//   {"watch": true}                           （アプリの見張り。起動時刻を、1 回返して、接続を、つないだままにする）
 // アプリ → 橋渡し（1 行）:
 //   {"response": <JSON-RPC の返事>}           （通知には、response がない）
-//   {"appStart": <アプリの起動時刻>}           （hello への返事）
+//   {"appStart": <アプリの起動時刻>}           （watch への返事）
 enum LocalSocket {
     static var path: String {
         Config.directory.appendingPathComponent("app.sock").path
@@ -131,8 +131,16 @@ final class AppSocketServer {
         guard let line = LocalSocket.readLine(fd), let envelope = LocalSocket.parse(line) else { return }
 
         var out: [String: Any] = [:]
-        if envelope["hello"] != nil {
+        if envelope["watch"] != nil {
+            // 橋渡しの見張り: 起動時刻を、1 回返して、接続を、つないだままにする（相手が、閉じるまで、待つ）。
+            // アプリが、止まると、接続が、切れる。橋渡しは、それを、イベントとして、受け取る
             out["appStart"] = startedAt
+            if let text = LocalSocket.jsonLine(out) {
+                _ = LocalSocket.writeLine(fd, text)
+            }
+            var byte: UInt8 = 0
+            while read(fd, &byte, 1) > 0 {}
+            return
         } else if
             let sandbox = envelope["sandbox"] as? String,
             let message = envelope["message"] as? [String: Any]
