@@ -7,8 +7,14 @@ final class AwsRequestMonitor {
     private let grants: GrantManager
 
     // 以下の状態は、メインスレッドだけで読み書きする
-    private var windows: [String: AwsApprovalWindowController] = [:]
+    private var windows: [String: AwsApprovalWindowController] = [:] {
+        didSet { onCountChanged?(windows.count) }
+    }
     private var completions: [String: (AwsResponse) -> Void] = [:]
+
+    // あなたの答えを待っている、承認ウィンドウの数。変わったときに、呼ばれる（メニューバーの件数に使う）
+    var onCountChanged: ((Int) -> Void)?
+    var pendingCount: Int { windows.count }
 
     init(grants: GrantManager) {
         self.grants = grants

@@ -6,16 +6,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusLine = NSMenuItem(title: "起動中…", action: nil, keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "ログイン時に自動起動", action: #selector(toggleLoginItem), keyEquivalent: "")
 
-    private let monitor = ApprovalMonitor()
     private let grants = GrantManager()
     private lazy var awsRequestMonitor = AwsRequestMonitor(grants: grants)
     private let networkGrants = NetworkGrantManager()
     private lazy var networkRequestMonitor = NetworkRequestMonitor(grants: networkGrants)
     private lazy var awsWindow = AwsWindowController(grants: grants)
+    private lazy var blockedWindow = BlockedListWindowController()
     private let socketServer = AppSocketServer()
 
+    // あなたの答えを待っている、Claude の頼み（承認ウィンドウ）の数。頼みが来た、答えた、取り下げられたとき、に、イベントで変わる
     private var pendingCount = 0
-    private var approvalError: String?
+    private var signInError: String?     // sbx がログアウトされているときの案内（メニューを開いたときに確認する）
     private var awsError: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(NSMenuItem.separator())
-        addAction(to: menu, "承認待ちを開く…", #selector(openPendingWindows))
+        addAction(to: menu, "ブロックされた通信を開く…", #selector(openBlockedList))
         addAction(to: menu, "AWS の認証情報の付与…", #selector(openAwsWindow))
         menu.addItem(NSMenuItem.separator())
         addAction(to: menu, "診断: sbx ls の出力を表示", #selector(showSandboxDiagnostics))
@@ -39,15 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         updateLoginItem()
 
-        monitor.onPendingCountChanged = { [weak self] count in
-            self?.pendingCount = count
-            self?.updateDisplay()
+        // 件数: 承認ウィンドウが、開いている数（通信の許可と、AWS の鍵の、合計）
+        let updateCount: (Int) -> Void = { [weak self] _ in
+            guard let self = self else { return }
+            self.pendingCount = self.awsRequestMonitor.pendingCount + self.networkRequestMonitor.pendingCount
+            self.updateDisplay()
         }
-        monitor.onErrorChanged = { [weak self] message in
-            self?.approvalError = message
-            self?.updateDisplay()
-        }
-        monitor.start()
+        awsRequestMonitor.onCountChanged = updateCount
+        networkRequestMonitor.onCountChanged = updateCount
 
         grants.onError = { [weak self] name, error in
             self?.awsError = "AWS の鍵の更新に失敗（\(name)）: \(error)"
@@ -84,22 +84,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - メニューバーの表示
 
     private func updateDisplay() {
-        if let message = approvalError ?? awsError {
+        if let message = signInError ?? awsError {
             statusItem.button?.title = "sbx ⚠"
             statusLine.title = message
         } else if pendingCount > 0 {
             statusItem.button?.title = "sbx \(pendingCount)"
-            statusLine.title = "承認待ち: \(pendingCount) 件"
+            statusLine.title = "許可待ち（Claude の頼み）: \(pendingCount) 件"
         } else {
             statusItem.button?.title = "sbx"
-            statusLine.title = "承認待ちはありません"
+            statusLine.title = "許可待ちはありません"
         }
     }
 
     // MARK: - メニューの操作
 
-    @objc private func openPendingWindows() {
-        monitor.showPendingWindows()
+    // ブロックされた通信（sbx の承認待ち）の一覧。開いたときだけ、取りに行く
+    @objc private func openBlockedList() {
+        blockedWindow.show()
     }
 
     @objc private func openAwsWindow() {
@@ -131,6 +132,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // メニューを開くたびに、状態を読み直す（システム設定で、変えられた場合に、合わせるため）
     func menuNeedsUpdate(_ menu: NSMenu) {
         updateLoginItem()
+        checkSignIn()
+    }
+
+    // sbx がログアウトされていないかを、メニューを開いたときに、確認する（定期的には、確認しない）
+    private func checkSignIn() {
+        DispatchQueue.global().async {
+            let result = Shell.run("sbx ls -q")
+            let signedOut = result.status != 0 && SbxLogin.isSignedOut(result.error)
+            DispatchQueue.main.async {
+                self.signInError = signedOut ? SbxLogin.userMessage : nil
+                self.updateDisplay()
+            }
+        }
     }
 
     private func updateLoginItem() {
