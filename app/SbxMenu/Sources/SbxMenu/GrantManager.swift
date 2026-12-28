@@ -1,9 +1,12 @@
-import Foundation
+import AppKit
 
 // サンドボックスと、プロファイル名ごとに、指定したロールの一時的な鍵を発行して、
 // サンドボックスの中の、AWS のプロファイル（credential_process）として書く。
 // 付与の時間のあいだは、鍵の期限の前に、自動で作り直す。付与の時間が過ぎたら、プロファイルを消す。
 // 1 つのサンドボックスに、名前の違うプロファイルを、複数、同時に付けられる。
+//
+// 期限の処理は、定期的に調べずに、次に何かが起きる時刻（付与の終わり、鍵の更新の時刻）に、1 回だけ動くタイマーで行う。
+// Mac が、スリープから起きたときも、すぐに、確認する（スリープの間に、過ぎた期限を、取りこぼさないため）。
 final class GrantManager {
     struct Grant {
         let sandbox: String
@@ -23,13 +26,47 @@ final class GrantManager {
         grants.values.filter { $0.sandbox == sandbox }.sorted { $0.profile < $1.profile }
     }
     private var timer: Timer?
+    private var renewing: Set<String> = []          // 更新の処理中のもの（二重に、始めないため）
+    private var wakeObserver: NSObjectProtocol?
 
     var onError: ((String, Error) -> Void)?
 
-    func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+    func start() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
             self?.tick()
         }
+        tick()
+    }
+
+    // 次に、何かが起きる時刻（付与の終わり、または、鍵の更新を始める時刻）の、いちばん早いもの
+    private func nextEventDate() -> Date? {
+        var dates: [Date] = []
+        for grant in grants.values where !renewing.contains(GrantManager.key(grant.sandbox, grant.profile)) {
+            dates.append(grant.grantUntil)
+            dates.append(grant.keyExpiration.addingTimeInterval(-GrantManager.renewMargin(grant)))
+        }
+        return dates.min()
+    }
+
+    // 鍵の更新を始める余裕（鍵の期限の、何秒前か）
+    private static func renewMargin(_ grant: Grant) -> TimeInterval {
+        let keySeconds = grant.role.durationSeconds ?? 3600
+        return Double(max(120, min(600, keySeconds / 3)))
+    }
+
+    // 次の時刻に、1 回だけ動くタイマーを、仕掛け直す。すでに過ぎている（更新に失敗した、など）ときは、30 秒後に、再試行する
+    private func scheduleNext() {
+        timer?.invalidate()
+        timer = nil
+        guard let next = nextEventDate() else { return }
+        let fire = next > Date() ? next : Date().addingTimeInterval(30)
+        let newTimer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
     }
 
     // MARK: - 付与・変更・停止
@@ -57,6 +94,7 @@ final class GrantManager {
                         sandbox: sandbox, profile: profile, role: role,
                         grantUntil: until, keyExpiration: credentials.expiration
                     )
+                    self.scheduleNext()
                     completion(nil)
                 }
             } catch {
@@ -69,6 +107,7 @@ final class GrantManager {
     // すでに発行した鍵は、期限まで使える（取り消せない）
     func stop(sandbox: String, profile: String, completion: ((Error?) -> Void)? = nil) {
         grants.removeValue(forKey: GrantManager.key(sandbox, profile))
+        scheduleNext()
         DispatchQueue.global().async {
             do {
                 try SandboxEnv.removeProfile(sandbox: sandbox, profile: profile)
@@ -84,6 +123,7 @@ final class GrantManager {
     private func tick() {
         let now = Date()
         for (_, grant) in grants {
+            if renewing.contains(GrantManager.key(grant.sandbox, grant.profile)) { continue }
             if now >= grant.grantUntil {
                 let name = grant.sandbox
                 stop(sandbox: name, profile: grant.profile) { error in
@@ -92,16 +132,17 @@ final class GrantManager {
                 continue
             }
 
-            let keySeconds = grant.role.durationSeconds ?? 3600
-            let margin = Double(max(120, min(600, keySeconds / 3)))
-            if grant.keyExpiration.timeIntervalSince(now) < margin {
+            if grant.keyExpiration.timeIntervalSince(now) < GrantManager.renewMargin(grant) {
                 renew(grant)
             }
         }
+        scheduleNext()
     }
 
     private func renew(_ grant: Grant) {
         guard let config = try? Config.load() else { return }
+        let key = GrantManager.key(grant.sandbox, grant.profile)
+        renewing.insert(key)
         DispatchQueue.global().async {
             do {
                 let credentials = try GrantManager.issue(
@@ -114,14 +155,19 @@ final class GrantManager {
                 )
                 DispatchQueue.main.async {
                     // 更新している間に、ロールの変更や停止があった場合は、上書きしない
-                    let key = GrantManager.key(grant.sandbox, grant.profile)
                     if var current = self.grants[key], current.role.arn == grant.role.arn {
                         current.keyExpiration = credentials.expiration
                         self.grants[key] = current
                     }
+                    self.renewing.remove(key)
+                    self.scheduleNext()
                 }
             } catch {
-                DispatchQueue.main.async { self.onError?(grant.sandbox, error) }
+                DispatchQueue.main.async {
+                    self.renewing.remove(key)
+                    self.onError?(grant.sandbox, error)
+                    self.scheduleNext()   // 失敗したときは、30 秒後に、再試行する
+                }
             }
         }
     }

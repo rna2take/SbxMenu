@@ -53,13 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.awsError = "AWS の鍵の更新に失敗（\(name)）: \(error)"
             self?.updateDisplay()
         }
-        grants.startTimer()
+        grants.start()
 
         networkGrants.onError = { [weak self] name, error in
             self?.awsError = "通信の許可の取り消しに失敗（\(name)）: \(error)"
             self?.updateDisplay()
         }
-        networkGrants.startTimer()
+        networkGrants.start()
 
         // MCP の頼みを受ける（橋渡しのプロセスから、ソケットで届く）
         ApprovalBridge.awsMonitor = awsRequestMonitor

@@ -1,8 +1,11 @@
-import Foundation
+import AppKit
 
 // サンドボックスごとの、通信の許可（sbx のネットワークの許可ルール）を、足す。
 // 時間つきの許可は、足したルールの ID を、記録して、時間が過ぎたら、ルールを消す。
 // （sbx には、期限つきの許可が、ないため。アプリが、足して、消す）
+//
+// 期限の処理は、定期的に調べずに、いちばん早い期限の時刻に、1 回だけ動くタイマーで行う。
+// Mac が、スリープから起きたときと、アプリの起動時にも、すぐに、確認する。
 final class NetworkGrantManager {
     struct TimedRule: Codable {
         let sandbox: String
@@ -14,6 +17,8 @@ final class NetworkGrantManager {
     // 状態は、メインスレッドだけで読み書きする
     private(set) var rules: [TimedRule] = []
     private var timer: Timer?
+    private var removing: Set<String> = []     // 取り消しの処理中のルール（二重に、始めないため）
+    private var wakeObserver: NSObjectProtocol?
 
     var onError: ((String, Error) -> Void)?
 
@@ -30,11 +35,30 @@ final class NetworkGrantManager {
         }
     }
 
-    func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+    func start() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
             self?.removeExpired()
         }
         removeExpired()
+    }
+
+    private static func key(_ rule: TimedRule) -> String { rule.sandbox + "\u{1F}" + rule.ruleId }
+
+    // いちばん早い期限の時刻に、1 回だけ動くタイマーを、仕掛け直す。
+    // すでに過ぎていて、消せていない（失敗した、など）ものがあるときは、30 秒後に、再試行する
+    private func scheduleNext() {
+        timer?.invalidate()
+        timer = nil
+        let waiting = rules.filter { !removing.contains(NetworkGrantManager.key($0)) }
+        guard let next = waiting.map({ $0.expiresAt }).min() else { return }
+        let fire = next > Date() ? next : Date().addingTimeInterval(30)
+        let newTimer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+            self?.removeExpired()
+        }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
     }
 
     private func save() {
@@ -58,6 +82,7 @@ final class NetworkGrantManager {
                 DispatchQueue.main.async {
                     self.rules.append(contentsOf: result.newRules)
                     self.save()
+                    self.scheduleNext()
                     completion(result.message, nil)
                 }
             } catch {
@@ -149,7 +174,9 @@ final class NetworkGrantManager {
 
     private func removeExpired() {
         let now = Date()
-        for rule in rules where rule.expiresAt <= now {
+        for rule in rules where rule.expiresAt <= now && !removing.contains(NetworkGrantManager.key(rule)) {
+            let key = NetworkGrantManager.key(rule)
+            removing.insert(key)
             DispatchQueue.global().async {
                 let command = "sbx policy rm network --force --sandbox \(Shell.quote(rule.sandbox)) --id \(Shell.quote(rule.ruleId))"
                 let result = Shell.run(command)
@@ -158,14 +185,17 @@ final class NetworkGrantManager {
                 let alreadyGone = reason.lowercased().contains("not found")
 
                 DispatchQueue.main.async {
+                    self.removing.remove(key)
                     if result.status == 0 || alreadyGone {
                         self.rules.removeAll { $0.ruleId == rule.ruleId && $0.sandbox == rule.sandbox }
                         self.save()
                     } else {
                         self.onError?(rule.sandbox, AppError(message: "許可の取り消しに失敗しました（\(rule.resource)）: \(reason)"))
                     }
+                    self.scheduleNext()   // 失敗したものが残っていれば、30 秒後に、再試行する
                 }
             }
         }
+        scheduleNext()
     }
 }
