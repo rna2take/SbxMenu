@@ -4,7 +4,7 @@ import AppKit
 // 上: Claude からの頼み（MCP）を待たずに、ユーザーが、先に付与するための操作
 //     サンドボックスの一覧（付与中のロールと、期限つき）、ロールと時間の選択、付与・ロールの変更・停止のボタン
 // 下: 「常に許可」の一覧と、取り消しのボタン
-final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private let grants: GrantManager
     private let window: NSWindow
 
@@ -17,6 +17,12 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
 
     private let alwaysTable = NSTableView()
     private let revokeButton = NSButton(title: "取り消し", target: nil, action: nil)
+
+    // 「常に許可」の、1 回の許可の時間（値、増減の矢印、単位）。行を選ぶと、その行の時間が入り、「変更」で保存する
+    private let alwaysValueField = NSTextField(frame: NSRect(x: 216, y: 44, width: 56, height: 24))
+    private let alwaysStepper = NSStepper(frame: NSRect(x: 276, y: 42, width: 19, height: 28))
+    private let alwaysUnitPopup = NSPopUpButton(frame: NSRect(x: 300, y: 43, width: 76, height: 26), pullsDown: false)
+    private let alwaysChangeButton = NSButton(title: "変更", target: nil, action: nil)
 
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -106,9 +112,10 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         alwaysScroll.hasVerticalScroller = true
         alwaysScroll.borderType = .bezelBorder
         addColumns([
-            ("alwaysSandbox", "サンドボックス", 230),
-            ("alwaysProfile", "プロファイル", 160),
-            ("alwaysRole", "ロール", 190),
+            ("alwaysSandbox", "サンドボックス", 180),
+            ("alwaysProfile", "プロファイル", 130),
+            ("alwaysRole", "ロール", 140),
+            ("alwaysMinutes", "1 回の許可", 100),
         ], to: alwaysTable)
         alwaysScroll.documentView = alwaysTable
         content.addSubview(alwaysScroll)
@@ -117,6 +124,32 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         revokeButton.target = self
         revokeButton.action = #selector(revokeTapped)
         content.addSubview(revokeButton)
+
+        let alwaysTimeLabel = NSTextField(labelWithString: "1 回の許可:")
+        alwaysTimeLabel.frame = NSRect(x: 136, y: 47, width: 78, height: 20)
+        content.addSubview(alwaysTimeLabel)
+
+        alwaysValueField.alignment = .right
+        alwaysValueField.delegate = self
+        content.addSubview(alwaysValueField)
+
+        alwaysStepper.minValue = 1
+        alwaysStepper.maxValue = 1_000_000
+        alwaysStepper.increment = 1
+        alwaysStepper.valueWraps = false
+        alwaysStepper.target = self
+        alwaysStepper.action = #selector(alwaysStepperChanged)
+        content.addSubview(alwaysStepper)
+
+        alwaysUnitPopup.addItems(withTitles: DurationUnit.allCases.map { $0.title })
+        alwaysUnitPopup.target = self
+        alwaysUnitPopup.action = #selector(alwaysUnitChanged)
+        content.addSubview(alwaysUnitPopup)
+
+        alwaysChangeButton.frame = NSRect(x: 384, y: 40, width: 80, height: 32)
+        alwaysChangeButton.target = self
+        alwaysChangeButton.action = #selector(alwaysChangeTapped)
+        content.addSubview(alwaysChangeButton)
 
         messageLabel.frame = NSRect(x: 20, y: 4, width: 600, height: 32)
         messageLabel.textColor = .secondaryLabelColor
@@ -229,6 +262,69 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
         grantButton.isEnabled = selected != nil && config != nil
         stopButton.isEnabled = active
         revokeButton.isEnabled = selectedAlwaysEntry != nil
+
+        let hasAlways = selectedAlwaysEntry != nil
+        alwaysValueField.isEnabled = hasAlways
+        alwaysStepper.isEnabled = hasAlways
+        alwaysUnitPopup.isEnabled = hasAlways
+        alwaysChangeButton.isEnabled = hasAlways && alwaysEnteredMinutes != nil
+    }
+
+    // MARK: - 「常に許可」の、1 回の許可の時間
+
+    private var alwaysSelectedUnit: DurationUnit {
+        let index = alwaysUnitPopup.indexOfSelectedItem
+        return (index >= 0 && index < DurationUnit.allCases.count) ? DurationUnit.allCases[index] : .minute
+    }
+
+    // 入力された時間（分）。値が 1 以上の整数で、分に直しても、あふれないときだけ、有効
+    private var alwaysEnteredMinutes: Int? {
+        let text = alwaysValueField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let value = Int(text) else { return nil }
+        return DurationUnit.minutes(value: value, unit: alwaysSelectedUnit)
+    }
+
+    // 選んだ行の時間を、入力の部品に入れる
+    private func loadSelectedAlwaysMinutes() {
+        guard let entry = selectedAlwaysEntry else {
+            alwaysValueField.stringValue = ""
+            return
+        }
+        let parts = DurationUnit.split(minutes: entry.minutes)
+        alwaysValueField.stringValue = String(parts.value)
+        alwaysStepper.doubleValue = min(max(Double(parts.value), 1), alwaysStepper.maxValue)
+        if let index = DurationUnit.allCases.firstIndex(of: parts.unit) {
+            alwaysUnitPopup.selectItem(at: index)
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if let value = Int(alwaysValueField.stringValue.trimmingCharacters(in: .whitespaces)) {
+            alwaysStepper.doubleValue = min(max(Double(value), 1), alwaysStepper.maxValue)
+        }
+        updateButtons()
+    }
+
+    @objc private func alwaysStepperChanged() {
+        alwaysValueField.stringValue = String(Int(alwaysStepper.doubleValue))
+        updateButtons()
+    }
+
+    @objc private func alwaysUnitChanged() {
+        updateButtons()
+    }
+
+    @objc private func alwaysChangeTapped() {
+        guard let entry = selectedAlwaysEntry, let minutes = alwaysEnteredMinutes else { return }
+        let row = alwaysTable.selectedRow
+        AlwaysAllowStore.setMinutes(minutes, for: entry)
+        alwaysEntries = AlwaysAllowStore.load()
+        alwaysTable.reloadData()
+        if row >= 0, row < alwaysEntries.count {
+            alwaysTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        messageLabel.stringValue = "「\(entry.sandbox)」の、プロファイル「\(entry.profile)」と「\(entry.role)」の、1 回の許可を、\(DurationUnit.label(minutes: minutes))に、変えました。次に、自動で許可されるときから、この時間になります（今、付与中の分は、変わりません）。"
+        updateButtons()
     }
 
     // MARK: - ボタン
@@ -302,6 +398,7 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
             case "alwaysSandbox": return entry.sandbox
             case "alwaysProfile": return entry.profile
             case "alwaysRole": return entry.role
+            case "alwaysMinutes": return DurationUnit.label(minutes: entry.minutes)
             default: return nil
             }
         }
@@ -326,6 +423,9 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        if (notification.object as? NSTableView) === alwaysTable {
+            loadSelectedAlwaysMinutes()
+        }
         updateButtons()
     }
 }

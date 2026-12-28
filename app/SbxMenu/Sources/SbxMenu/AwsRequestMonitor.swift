@@ -45,8 +45,8 @@ final class AwsRequestMonitor {
             return
         }
 
-        if AlwaysAllowStore.contains(sandbox: request.sandbox, profile: request.profile, role: request.role) {
-            execute(request, role: role, minutes: config.defaultMinutes, config: config)
+        if let entry = AlwaysAllowStore.entry(sandbox: request.sandbox, profile: request.profile, role: request.role) {
+            execute(request, role: role, minutes: entry.minutes, config: config)
             return
         }
 
@@ -86,7 +86,7 @@ final class AwsRequestMonitor {
                 self.deny(request, "付与に失敗しました（「常に許可」は、記憶していません）: \(error)", note: note)
             } else {
                 if rememberAlways {
-                    AlwaysAllowStore.add(sandbox: request.sandbox, profile: request.profile, role: request.role)
+                    AlwaysAllowStore.add(sandbox: request.sandbox, profile: request.profile, role: request.role, minutes: minutes)
                 }
                 let message = "AWS の認証情報を付与しました（プロファイル: \(request.profile)、ロール: \(role.name)、\(Config.label(minutes: minutes))）。"
                     + "サンドボックスの ~/.aws/config に、プロファイル「\(request.profile)」が作られました。"

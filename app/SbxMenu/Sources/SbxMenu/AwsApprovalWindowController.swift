@@ -20,33 +20,6 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate, NSTextField
     var onAnswer: ((AwsRequest, AwsAnswer, Int, String) -> Void)?
     var onClosedWithoutAnswer: ((AwsRequest) -> Void)?
 
-    // 時間の単位。rawValue は、分に直すときの倍率
-    private enum Unit: Int, CaseIterable {
-        case minute = 1
-        case hour = 60
-        case day = 1440
-
-        var title: String {
-            switch self {
-            case .minute: return "分"
-            case .hour: return "時間"
-            case .day: return "日"
-            }
-        }
-    }
-
-    // 分を、割り切れる、最も大きい単位に直す（120 → 2 時間、90 → 90 分）
-    private static func split(minutes: Int) -> (value: Int, unit: Unit) {
-        if minutes % Unit.day.rawValue == 0 { return (minutes / Unit.day.rawValue, .day) }
-        if minutes % Unit.hour.rawValue == 0 { return (minutes / Unit.hour.rawValue, .hour) }
-        return (minutes, .minute)
-    }
-
-    private static func label(minutes: Int) -> String {
-        let parts = split(minutes: minutes)
-        return "\(parts.value) \(parts.unit.title)"
-    }
-
     private static let stepperMax = 1_000_000.0
 
     private let window: NSWindow
@@ -95,7 +68,7 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate, NSTextField
         timeLabel.frame = NSRect(x: 20, y: 110, width: 100, height: 20)
         content.addSubview(timeLabel)
 
-        let initial = AwsApprovalWindowController.split(minutes: request.minutes ?? defaultMinutes)
+        let initial = DurationUnit.split(minutes: request.minutes ?? defaultMinutes)
         valueField.stringValue = String(initial.value)
         valueField.alignment = .right
         valueField.delegate = self
@@ -109,8 +82,8 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate, NSTextField
         stepper.action = #selector(stepperChanged)
         content.addSubview(stepper)
 
-        unitPopup.addItems(withTitles: Unit.allCases.map { $0.title })
-        if let index = Unit.allCases.firstIndex(of: initial.unit) {
+        unitPopup.addItems(withTitles: DurationUnit.allCases.map { $0.title })
+        if let index = DurationUnit.allCases.firstIndex(of: initial.unit) {
             unitPopup.selectItem(at: index)
         }
         unitPopup.target = self
@@ -123,7 +96,7 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate, NSTextField
 
         // Claude の希望（あるときだけ）。決めるのは、ユーザー
         if let wished = request.minutes {
-            let hint = NSTextField(labelWithString: "Claude の希望: \(AwsApprovalWindowController.label(minutes: wished))")
+            let hint = NSTextField(labelWithString: "Claude の希望: \(DurationUnit.label(minutes: wished))")
             hint.frame = NSRect(x: 120, y: 82, width: 380, height: 18)
             hint.font = NSFont.systemFont(ofSize: 11)
             hint.textColor = .secondaryLabelColor
@@ -134,14 +107,18 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate, NSTextField
         denyButton.frame = NSRect(x: 20, y: 20, width: 100, height: 32)
         content.addSubview(denyButton)
 
-        // 「常に許可」は、入力した時間ではなく、設定の既定の時間で、許可する。ボタンに、その時間を書く
-        let alwaysButton = NSButton(
-            title: "常に許可（\(AwsApprovalWindowController.label(minutes: defaultMinutes))ずつ）",
-            target: self,
-            action: #selector(alwaysTapped)
-        )
-        alwaysButton.frame = NSRect(x: 190, y: 20, width: 190, height: 32)
+        let alwaysButton = NSButton(title: "常に許可", target: self, action: #selector(alwaysTapped))
+        alwaysButton.frame = NSRect(x: 270, y: 20, width: 110, height: 32)
         content.addSubview(alwaysButton)
+
+        // 「常に許可」の意味を、ボタンの上に書く。入力した時間ではなく、設定の既定の時間で、毎回、許可する
+        let alwaysNote = NSTextField(
+            wrappingLabelWithString: "「常に許可」は、同じ頼み（サンドボックス、プロファイル、ロールが同じ）を、今後、確認なしで、\(DurationUnit.label(minutes: defaultMinutes))ずつ、許可します。時間は、あとから、「AWS の認証情報の付与…」の表で、変えられます"
+        )
+        alwaysNote.frame = NSRect(x: 20, y: 54, width: 480, height: 28)
+        alwaysNote.font = NSFont.systemFont(ofSize: 11)
+        alwaysNote.textColor = .secondaryLabelColor
+        content.addSubview(alwaysNote)
 
         allowButton.target = self
         allowButton.action = #selector(allowTapped)
@@ -167,17 +144,16 @@ final class AwsApprovalWindowController: NSObject, NSWindowDelegate, NSTextField
         window.close()
     }
 
-    private var selectedUnit: Unit {
+    private var selectedUnit: DurationUnit {
         let index = unitPopup.indexOfSelectedItem
-        return (index >= 0 && index < Unit.allCases.count) ? Unit.allCases[index] : .minute
+        return (index >= 0 && index < DurationUnit.allCases.count) ? DurationUnit.allCases[index] : .minute
     }
 
     // 入力された時間（分）。値が 1 以上の整数で、分に直しても、あふれないときだけ、有効
     private var enteredMinutes: Int? {
         let text = valueField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard let value = Int(text), value >= 1 else { return nil }
-        let result = value.multipliedReportingOverflow(by: selectedUnit.rawValue)
-        return result.overflow ? nil : result.partialValue
+        guard let value = Int(text) else { return nil }
+        return DurationUnit.minutes(value: value, unit: selectedUnit)
     }
 
     // 入力が不正なときだけ、赤字で知らせて、「許可」ボタンを、押せなくする。矢印の位置も、合わせる
