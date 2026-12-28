@@ -8,6 +8,7 @@ struct AwsRequest: Codable {
     let sandbox: String   // 橋渡しの起動時の引数で決まる。Claude は、指定できない
     let profile: String   // サンドボックスの中の、AWS のプロファイル名。Claude が、必ず、指定する（省略は、できない）
     let role: String      // 設定ファイルの、ロールの名前
+    let minutes: Int?     // Claude の希望する、許可の時間（分）。承認ウィンドウの初期値になる。決めるのは、ユーザー
 }
 
 // 許可を頼む、通信の範囲（1 つ分）。Claude が指定する。許可するかは、ユーザーが決める

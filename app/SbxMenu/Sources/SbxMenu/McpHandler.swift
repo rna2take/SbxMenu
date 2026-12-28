@@ -98,6 +98,7 @@ enum McpHandler {
         AWS CLI や SDK で、AWS を使う前に、\(awsTool) を呼べる。プロファイル名（profile）と、ロール（role）の、両方を、必ず指定する。プロファイル名は、あなたが決める（英数字と - _ だけ、32 文字まで）。Mac のアプリで、ユーザーが、許可か拒否を決める（承認の画面に、プロファイル名も、出る）。
         - 許可されると、このサンドボックスの ~/.aws/config に、そのプロファイルが作られる。環境変数には、鍵は出ない。使うときは、aws --profile <プロファイル名> …、または、AWS_PROFILE=<プロファイル名> を付ける。プロファイル名を付けないコマンドには、この鍵は使われない（default を指定したときだけ、付けなくても、使われる）。
         - ロールが違えば、プロファイル名を分けて、頼む。同じプロファイル名で頼み直すと、そのプロファイルが、別のロールに、変わる。
+        - 使う時間の見込みがあれば、minutes（分）で、希望を伝えられる。承認の画面の、初期値になる。決めるのは、ユーザー（変えられる）。
         - 鍵の値を、表示したり、ファイルや会話に書き出したりしない（ファイルを、cat などで、読まない）。
         - 拒否された、または、答えがなかったときは、別の方法で、鍵を取ろうとしない。ユーザーに、確認する。
         - 付与には、時間の上限がある。時間が過ぎると、プロファイルは消える。続けて使うときは、もう一度、呼ぶ。鍵は、期限の前に、自動で更新される（AWS CLI と SDK が、自分で読み直す）。
@@ -126,6 +127,11 @@ enum McpHandler {
                         "type": "string",
                         "description": "サンドボックスの中の、AWS のプロファイル名。あなたが決める。英数字と - _ だけ、32 文字まで。ロールが違えば、別の名前にする。例: readonly、dev-write",
                         "pattern": "^[A-Za-z0-9_-]{1,32}$",
+                    ] as [String: Any],
+                    "minutes": [
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "希望する許可の時間（分）。省略できる。承認ウィンドウの、入力欄の初期値になる。決めるのは、ユーザー（変えられる）",
                     ] as [String: Any],
                     "role": [
                         "type": "string",
@@ -337,7 +343,16 @@ enum McpHandler {
         }
 
         // ユーザーが、アプリの画面で、答えるまで待つ
-        let request = AwsRequest(id: UUID().uuidString, sandbox: sandbox, profile: profile, role: role)
+        // 希望の時間（分）は、任意。あるときは、1 以上の整数
+        var wishedMinutes: Int?
+        if let raw = arguments["minutes"], !(raw is NSNull) {
+            guard let value = raw as? Int, value >= 1 else {
+                replyText(id, "minutes は、1 以上の整数（分）で、指定してください: \(raw)", isError: true)
+                return
+            }
+            wishedMinutes = value
+        }
+        let request = AwsRequest(id: UUID().uuidString, sandbox: sandbox, profile: profile, role: role, minutes: wishedMinutes)
         guard let response = ApprovalBridge.requestAws(request, timeout: approvalTimeout) else {
             replyText(
                 id,
