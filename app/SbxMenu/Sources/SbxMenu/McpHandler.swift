@@ -14,7 +14,7 @@ enum McpHandler {
     static let awsTool = "sbxmenu_request_aws_credentials"
     static let networkTool = "sbxmenu_request_network_access"
 
-    // 承認を待つ時間（設定の approvalTimeoutSeconds。省略すると 100 秒）。
+    // 承認を待つ時間（設定の approvalTimeoutSeconds。省略すると 55 秒）。
     // Claude の側が、先に諦めると、返事が届かないので、長くしすぎないこと
     static var approvalTimeout: TimeInterval { Config.approvalTimeout }
 
@@ -318,7 +318,7 @@ enum McpHandler {
         guard let response = ApprovalBridge.requestNetwork(request, timeout: approvalTimeout) else {
             replyText(
                 id,
-                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。承認ウィンドウが出ているかを、ユーザーに確認してください。",
+                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。拒否されたのではありません。間に合わなかっただけの可能性があります。承認ウィンドウは、閉じました。もう一度頼むかを、ユーザーに確認してください（確認せずに、自分で頼み直さない）。",
                 isError: true
             )
             return
@@ -360,7 +360,7 @@ enum McpHandler {
         guard let response = ApprovalBridge.requestAws(request, timeout: approvalTimeout) else {
             replyText(
                 id,
-                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。承認ウィンドウが出ているかを、ユーザーに確認してください。",
+                "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。拒否されたのではありません。間に合わなかっただけの可能性があります。承認ウィンドウは、閉じました。もう一度頼むかを、ユーザーに確認してください（確認せずに、自分で頼み直さない）。",
                 isError: true
             )
             return
