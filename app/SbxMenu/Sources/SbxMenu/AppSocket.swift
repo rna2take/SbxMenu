@@ -142,6 +142,7 @@ final class AppSocketServer {
 
     private let lock = NSLock()
     private var listener: Int32?
+    private var socketPath: String?          // 開始したときのパス（止めるときに、設定が変わっていても、同じものを消す）
     private var watchers: Set<Int32> = []   // 橋渡しの見張りの接続（止めるとき、切って、アプリの終了を、橋渡しに、伝える）
 
     // 待ち受けを始める。開けなかったときは false
@@ -152,7 +153,7 @@ final class AppSocketServer {
             NSLog("SbxMenu: ソケットを開けませんでした（\(LocalSocket.path)）")
             return false
         }
-        lock.lock(); self.listener = listener; lock.unlock()
+        lock.lock(); self.listener = listener; socketPath = LocalSocket.path; lock.unlock()
         DispatchQueue.global().async {
             while true {
                 let client = accept(listener, nil, nil)
@@ -172,13 +173,15 @@ final class AppSocketServer {
         let fd = listener
         listener = nil
         let open = watchers
+        let path = socketPath
+        socketPath = nil
         lock.unlock()
         if let fd = fd {
             shutdown(fd, Int32(SHUT_RDWR))
             close(fd)
         }
         for watcher in open { shutdown(watcher, Int32(SHUT_RDWR)) }
-        unlink(LocalSocket.path)
+        if let path = path { unlink(path) }
     }
 
     private func serve(_ fd: Int32) {

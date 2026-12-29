@@ -16,7 +16,7 @@ final class NetworkGrantManager {
 
     // 状態は、メインスレッドだけで読み書きする
     private(set) var rules: [TimedRule] = []
-    private var timer: Timer?
+    private let timer = OneShotTimer()
     private var removing: Set<String> = []     // 取り消しの処理中のルール（二重に、始めないため）
 
     var onError: ((String, Error) -> Void)?
@@ -45,16 +45,12 @@ final class NetworkGrantManager {
     // いちばん早い期限の時刻に、1 回だけ動くタイマーを、仕掛け直す。
     // すでに過ぎていて、消せていない（失敗した、など）ものがあるときは、30 秒後に、再試行する
     private func scheduleNext() {
-        timer?.invalidate()
-        timer = nil
         let waiting = rules.filter { !removing.contains(NetworkGrantManager.key($0)) }
-        guard let next = waiting.map({ $0.expiresAt }).min() else { return }
+        guard let next = waiting.map({ $0.expiresAt }).min() else { timer.cancel(); return }
         let fire = next > Date() ? next : Date().addingTimeInterval(30)
-        let newTimer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+        timer.schedule(at: fire) { [weak self] in
             self?.removeExpired()
         }
-        RunLoop.main.add(newTimer, forMode: .common)
-        timer = newTimer
     }
 
     private func save() {

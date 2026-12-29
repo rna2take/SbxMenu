@@ -31,7 +31,7 @@ final class GrantManager {
     func grants(for sandbox: String) -> [Grant] {
         grants.values.filter { $0.sandbox == sandbox }.sorted { $0.profile < $1.profile }
     }
-    private var timer: Timer?
+    private let timer = OneShotTimer()
     private var renewing: Set<String> = []          // 更新の処理中のもの（二重に、始めないため）
 
     private(set) var waiting: Set<String> = []           // サンドボックスが止まっていて、更新できないもの（動いたときに、再開する）
@@ -102,15 +102,11 @@ final class GrantManager {
 
     // 次の時刻に、1 回だけ動くタイマーを、仕掛け直す。すでに過ぎている（更新に失敗した、など）ときは、30 秒後に、再試行する
     private func scheduleNext() {
-        timer?.invalidate()
-        timer = nil
-        guard let next = nextEventDate() else { return }
+        guard let next = nextEventDate() else { timer.cancel(); return }
         let fire = next > Date() ? next : Date().addingTimeInterval(30)
-        let newTimer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+        timer.schedule(at: fire) { [weak self] in
             self?.tick()
         }
-        RunLoop.main.add(newTimer, forMode: .common)
-        timer = newTimer
     }
 
     // MARK: - 付与・変更・停止
