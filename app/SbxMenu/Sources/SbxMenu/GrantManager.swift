@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 // サンドボックスと、プロファイル名ごとに、指定したロールの一時的な鍵を発行して、
 // サンドボックスの中の、AWS のプロファイル（credential_process）として書く。
@@ -33,10 +33,9 @@ final class GrantManager {
     }
     private var timer: Timer?
     private var renewing: Set<String> = []          // 更新の処理中のもの（二重に、始めないため）
-    private var wakeObserver: NSObjectProtocol?
 
-    private var waiting: Set<String> = []           // サンドボックスが止まっていて、更新できないもの（動いたときに、再開する）
-    private var pendingCleanup: [Grant] = []        // 片づけ待ち（付与の終わりを過ぎた、または、消せなかったもの）
+    private(set) var waiting: Set<String> = []           // サンドボックスが止まっていて、更新できないもの（動いたときに、再開する）
+    private(set) var pendingCleanup: [Grant] = []        // 片づけ待ち（付与の終わりを過ぎた、または、消せなかったもの）
     private var cleaning: Set<String> = []          // 片づけの処理中のもの
 
     var onError: ((String, Error) -> Void)?
@@ -59,10 +58,9 @@ final class GrantManager {
 
     // 起動時に、記録を読む。まだ有効なものは、再開し、付与の終わりを過ぎたものは、片づけ待ちにする
     private func load() {
-        guard let data = try? Data(contentsOf: GrantManager.storeURL) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let loaded = try? decoder.decode([Grant].self, from: data) else { return }
+        guard let loaded = StoreFile.load([Grant].self, from: GrantManager.storeURL, decoder: decoder) else { return }
         let now = Date()
         for grant in loaded {
             if grant.grantUntil > now {
@@ -76,11 +74,11 @@ final class GrantManager {
     func start() {
         load()
         dropRecordsOfMissingSandboxes()
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.tick()
-        }
+        tick()
+    }
+
+    // Mac が、スリープから、起きたとき（AppDelegate が呼ぶ）。スリープの間に過ぎた期限を、すぐに処理する
+    func handleWake() {
         tick()
     }
 
@@ -97,7 +95,7 @@ final class GrantManager {
     }
 
     // 鍵の更新を始める余裕（鍵の期限の、何秒前か）
-    private static func renewMargin(_ grant: Grant) -> TimeInterval {
+    static func renewMargin(_ grant: Grant) -> TimeInterval {
         let keySeconds = grant.role.durationSeconds ?? 3600
         return Double(max(120, min(600, keySeconds / 3)))
     }
@@ -127,22 +125,40 @@ final class GrantManager {
         completion: @escaping (Error?) -> Void
     ) {
         let until = Date().addingTimeInterval(Double(minutes) * 60)
+        let key = GrantManager.key(sandbox, profile)
         DispatchQueue.global().async {
             do {
+                // sbx exec は、止まっているサンドボックスを、起動してしまう。動いているときだけ、付与する
+                // （鍵を発行する前に、確認する）
+                switch SandboxLister.state(of: sandbox) {
+                case .running:
+                    break
+                case .notRunning:
+                    throw AppError(message: "サンドボックス「\(sandbox)」は、止まっています。先に、起動してください（アプリは、止まっているサンドボックスを、勝手に起動しません）")
+                case .missing:
+                    throw AppError(message: "サンドボックス「\(sandbox)」は、存在しません")
+                case .unknown:
+                    throw AppError(message: "サンドボックス「\(sandbox)」の状態を、確認できませんでした（sbx ls が読めません）。しばらくして、もう一度、試してください")
+                }
                 let credentials = try GrantManager.issue(
                     role: role, sandbox: sandbox, config: config, remainingSeconds: until.timeIntervalSinceNow
                 )
+                // 同じプロファイルへの、書き込みと削除は、1 つずつ行う（更新と、ロールの変更、停止が、重ならないように）。
+                // 記録の更新も、ロックを持ったまま、メインキューに予約する（あとから来る更新の確認より、先に処理される）
+                let lock = NamedLocks.lock(for: key)
+                lock.lock()
+                defer { lock.unlock() }
                 try SandboxEnv.writeProfile(
                     sandbox: sandbox, profile: profile, credentials: credentials, region: config.awsRegion
                 )
                 DispatchQueue.main.async {
-                    self.grants[GrantManager.key(sandbox, profile)] = Grant(
+                    self.grants[key] = Grant(
                         sandbox: sandbox, profile: profile, role: role,
                         grantUntil: until, keyExpiration: credentials.expiration
                     )
                     // 同じ組み合わせの、古い「片づけ待ち」は、新しい付与で、置き換わる（新しいプロファイルを、消さないため）
                     self.pendingCleanup.removeAll { $0.sandbox == sandbox && $0.profile == profile }
-                    self.waiting.remove(GrantManager.key(sandbox, profile))
+                    self.waiting.remove(key)
                     self.save()
                     self.scheduleNext()
                     completion(nil)
@@ -168,17 +184,23 @@ final class GrantManager {
                 DispatchQueue.main.async { completion?(nil) }   // サンドボックスが無い: 消すものが無い
                 return
             case .notRunning, .unknown:
-                // 動いていない（または、読めない）: 起動せずに、「片づけ待ち」にする。動いたときに、消す
+                // 動いていない（または、読めない）: 起動せずに、「片づけ待ち」にする。動いたときに、消す。
+                // 読めなかったときは、あとで、もう一度、確かめる
+                let unknown = SandboxLister.state(of: sandbox) == .unknown
                 DispatchQueue.main.async {
                     if let record = record {
                         self.pendingCleanup.append(record)
                         self.save()
+                        if unknown { self.scheduleCleanupRetry() }
                     }
                     completion?(nil)
                 }
                 return
             }
             do {
+                let lock = NamedLocks.lock(for: GrantManager.key(sandbox, profile))
+                lock.lock()
+                defer { lock.unlock() }
                 try SandboxEnv.removeProfile(sandbox: sandbox, profile: profile)
                 DispatchQueue.main.async { completion?(nil) }
             } catch {
@@ -189,6 +211,7 @@ final class GrantManager {
                     if !gone, let record = record {
                         self.pendingCleanup.append(record)
                         self.save()
+                        self.scheduleCleanupRetry()
                     }
                     completion?(gone ? nil : error)
                 }
@@ -209,6 +232,37 @@ final class GrantManager {
                 if self.grants.count + self.pendingCleanup.count != before {
                     self.save()
                     self.scheduleNext()
+                }
+            }
+        }
+    }
+
+    // 状態を読めなかった、または、消せなかったときだけ、30 秒後に、もう一度、片づけを試す
+    // （MCP の呼び出しが来るまで、待ち続けないため。定期的な確認ではなく、失敗したときの、再試行）
+    private var cleanupRetryScheduled = false
+
+    private func scheduleCleanupRetry() {
+        guard !cleanupRetryScheduled else { return }
+        cleanupRetryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            self.cleanupRetryScheduled = false
+            self.retryPendingCleanups()
+        }
+    }
+
+    func retryPendingCleanups() {
+        for sandbox in Set(pendingCleanup.map { $0.sandbox }) {
+            DispatchQueue.global().async {
+                let state = SandboxLister.state(of: sandbox)
+                DispatchQueue.main.async {
+                    switch state {
+                    case .running: self.cleanupPending(for: sandbox)
+                    case .unknown: self.scheduleCleanupRetry()
+                    case .missing:
+                        self.pendingCleanup.removeAll { $0.sandbox == sandbox }
+                        self.save()
+                    case .notRunning: break   // 動いたときに、MCP の呼び出しで、片づける
+                    }
                 }
             }
         }
@@ -241,6 +295,9 @@ final class GrantManager {
             DispatchQueue.global().async {
                 let succeeded: Bool
                 do {
+                    let lock = NamedLocks.lock(for: key)
+                    lock.lock()
+                    defer { lock.unlock() }
                     try SandboxEnv.removeProfile(sandbox: record.sandbox, profile: record.profile)
                     succeeded = true
                 } catch {
@@ -289,11 +346,14 @@ final class GrantManager {
             if state != .running {
                 DispatchQueue.main.async {
                     self.renewing.remove(key)
-                    if state == .missing {
+                    switch state {
+                    case .missing:
                         self.grants.removeValue(forKey: key)   // サンドボックスが無い: 記録を捨てる
                         self.save()
-                    } else {
+                    case .notRunning:
                         self.waiting.insert(key)               // 動いたとき（MCP の呼び出しが来たとき）に、再開する
+                    default:
+                        break   // 状態を読めなかっただけ（一時的な失敗）。止めずに、30 秒後に、もう一度、試す
                     }
                     self.scheduleNext()
                 }
@@ -304,12 +364,26 @@ final class GrantManager {
                     role: grant.role, sandbox: grant.sandbox, config: config,
                     remainingSeconds: grant.grantUntil.timeIntervalSinceNow
                 )
+                // 書き込みは、同じプロファイルへの、ほかの操作（付与、ロールの変更、停止）と、1 つずつ行う
+                let lock = NamedLocks.lock(for: key)
+                lock.lock()
+                defer { lock.unlock() }
+                // 更新している間に、ロールの変更や停止があった場合は、書かない（新しい状態を、古い鍵で、上書きしないため）
+                let stillCurrent = DispatchQueue.main.sync {
+                    self.grants[key]?.role.arn == grant.role.arn
+                }
+                guard stillCurrent else {
+                    DispatchQueue.main.async {
+                        self.renewing.remove(key)
+                        self.scheduleNext()
+                    }
+                    return
+                }
                 try SandboxEnv.writeProfile(
                     sandbox: grant.sandbox, profile: grant.profile,
                     credentials: credentials, region: config.awsRegion
                 )
                 DispatchQueue.main.async {
-                    // 更新している間に、ロールの変更や停止があった場合は、上書きしない
                     if var current = self.grants[key], current.role.arn == grant.role.arn {
                         current.keyExpiration = credentials.expiration
                         self.grants[key] = current
@@ -337,14 +411,21 @@ final class GrantManager {
 
     // MARK: - 鍵の発行
 
-    private static func issue(
+    // 鍵の期限（秒）。ロールの期限を上限に、付与の残り時間を超えないようにする。ただし、AWS の最小は 900 秒。
+    // 残り時間が、極端に大きい、無限、数でない、のときも、落ちない（Int に直す前に、ロールの期限で、抑える）
+    static func keyDuration(role: RoleConfig, remainingSeconds: TimeInterval) -> Int {
+        let roleSeconds = role.durationSeconds ?? 3600
+        let capped = remainingSeconds.isNaN ? Double(roleSeconds) : min(max(remainingSeconds, 0), Double(roleSeconds))
+        return max(900, min(roleSeconds, Int(capped)))
+    }
+
+    static func issue(
         role: RoleConfig,
         sandbox: String,
         config: Config,
         remainingSeconds: TimeInterval
     ) throws -> IssuedCredentials {
-        // 鍵の期限は、付与の残り時間を超えないようにする。ただし、AWS の最小は 900 秒
-        let duration = max(900, min(role.durationSeconds ?? 3600, Int(remainingSeconds)))
+        let duration = keyDuration(role: role, remainingSeconds: remainingSeconds)
         let sessionName = "sbx-" + sandbox.replacingOccurrences(
             of: "[^A-Za-z0-9_=,.@-]", with: "-", options: .regularExpression
         )

@@ -20,11 +20,8 @@ enum AlwaysAllowStore {
     }
 
     static func load() -> [AlwaysAllowEntry] {
-        guard
-            let data = try? Data(contentsOf: url),
-            let entries = try? JSONDecoder().decode([AlwaysAllowEntry].self, from: data)
-        else { return [] }
-        return entries
+        // 壊れているときは、別名で残して、空として扱う（次の保存で、失われないように）
+        StoreFile.load([AlwaysAllowEntry].self, from: url) ?? []
     }
 
     // 同じ組み合わせの記録（あれば）

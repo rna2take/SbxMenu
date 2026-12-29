@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 // サンドボックスごとの、通信の許可（sbx のネットワークの許可ルール）を、足す。
 // 時間つきの許可は、足したルールの ID を、記録して、時間が過ぎたら、ルールを消す。
@@ -18,7 +18,6 @@ final class NetworkGrantManager {
     private(set) var rules: [TimedRule] = []
     private var timer: Timer?
     private var removing: Set<String> = []     // 取り消しの処理中のルール（二重に、始めないため）
-    private var wakeObserver: NSObjectProtocol?
 
     var onError: ((String, Error) -> Void)?
 
@@ -27,20 +26,17 @@ final class NetworkGrantManager {
     }
 
     init() {
-        if
-            let data = try? Data(contentsOf: NetworkGrantManager.storeURL),
-            let loaded = try? JSONDecoder().decode([TimedRule].self, from: data)
-        {
+        if let loaded = StoreFile.load([TimedRule].self, from: NetworkGrantManager.storeURL) {
             rules = loaded
         }
     }
 
     func start() {
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.removeExpired()
-        }
+        removeExpired()
+    }
+
+    // Mac が、スリープから、起きたとき（AppDelegate が呼ぶ）。スリープの間に過ぎた期限を、すぐに処理する
+    func handleWake() {
         removeExpired()
     }
 
@@ -86,17 +82,39 @@ final class NetworkGrantManager {
                     completion(result.message, nil)
                 }
             } catch {
-                DispatchQueue.main.async { completion(nil, error) }
+                DispatchQueue.main.async {
+                    // 巻き戻しで、消せなかったルールが、残っているときは、期限切れとして、記録する（消すまで、再試行する）
+                    if let failure = error as? ApplyFailure, !failure.leftover.isEmpty {
+                        self.rules.append(contentsOf: failure.leftover)
+                        self.save()
+                        self.scheduleNext()
+                    }
+                    completion(nil, error)
+                }
             }
         }
     }
 
-    private struct ApplyResult {
+    // 途中で失敗した（巻き戻したあと）。巻き戻しで消せなかったルールは、leftover に入る
+    struct ApplyFailure: LocalizedError, CustomStringConvertible {
+        let message: String
+        let leftover: [TimedRule]
+        var errorDescription: String? { message }
+        var description: String { message }
+    }
+
+    struct ApplyResult {
         let message: String
         let newRules: [TimedRule]
     }
 
-    private static func apply(sandbox: String, targets: [NetworkTarget], minutes: Int?) throws -> ApplyResult {
+    static func apply(sandbox: String, targets: [NetworkTarget], minutes: Int?) throws -> ApplyResult {
+        // 同じサンドボックスへの許可は、1 つずつ行う（許可の前後で、ルールの ID を比べるため、
+        // 同時に走ると、お互いのルールを、自分のものと取り違えてしまう）
+        let sandboxLock = NamedLocks.lock(for: "network:" + sandbox)
+        sandboxLock.lock()
+        defer { sandboxLock.unlock() }
+
         let before = try ruleIds(sandbox: sandbox)
 
         // 承認待ちが、すでにあるものは、その承認待ちに、答える（承認待ちが、一覧から消える）
@@ -117,7 +135,13 @@ final class NetworkGrantManager {
             let result = Shell.run(command)
             guard result.status == 0 else {
                 let reason = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw AppError(message: "「\(target.label)」の許可に失敗しました: \(reason)")
+                // すでに足したルールを、残さない（全部成功か、全部なしにする）
+                let outcome = rollback(sandbox: sandbox, before: before)
+                var message = "「\(target.label)」の許可に失敗しました: \(reason)"
+                if !outcome.verified {
+                    message += "\n足したルールを、取り消せたかを、確認できませんでした。Mac のターミナルで「sbx policy ls \(sandbox)」を実行して、残っているルールがないかを、確認してください"
+                }
+                throw ApplyFailure(message: message, leftover: outcome.leftover)
             }
         }
 
@@ -134,7 +158,7 @@ final class NetworkGrantManager {
         let after = try ruleIds(sandbox: sandbox)
         let newIds = after.subtracting(before)
         let expiresAt = Date().addingTimeInterval(Double(minutes) * 60)
-        let newRules = newIds.map {
+        let newRules = newIds.sorted().map {
             TimedRule(sandbox: sandbox, ruleId: $0, resource: hostList, expiresAt: expiresAt)
         }
 
@@ -148,6 +172,27 @@ final class NetworkGrantManager {
             message: "許可しました: \(hostList)（\(Config.label(minutes: minutes))。時間が過ぎたら、許可を取り消します）。もう一度、実行してください。",
             newRules: newRules
         )
+    }
+
+    // 途中で失敗したとき、この呼び出しで足したルール（前後の一覧の差）を、取り消す。
+    // 取り消せなかったものは、あとで、再試行できるように、期限切れの記録として、返す
+    // verified は、ルールの一覧を読めて、取り消しを、確認できたとき（一覧を、3 回まで、試す）
+    private static func rollback(sandbox: String, before: Set<String>) -> (leftover: [TimedRule], verified: Bool) {
+        var listed: Set<String>?
+        for attempt in 0..<3 {
+            if let ids = try? ruleIds(sandbox: sandbox) { listed = ids; break }
+            if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
+        }
+        guard let after = listed else { return ([], false) }
+        var leftover: [TimedRule] = []
+        for id in after.subtracting(before).sorted() {
+            let result = Shell.run("sbx policy rm network --force --sandbox \(Shell.quote(sandbox)) --id \(Shell.quote(id))")
+            let reason = result.error.lowercased()
+            if result.status != 0 && !reason.contains("not found") {
+                leftover.append(TimedRule(sandbox: sandbox, ruleId: id, resource: "（許可の途中の失敗で、巻き戻せなかったもの）", expiresAt: Date()))
+            }
+        }
+        return (leftover, true)
     }
 
     // そのサンドボックスに適用されているルールの ID の一覧（sbx policy ls <名前> -q）

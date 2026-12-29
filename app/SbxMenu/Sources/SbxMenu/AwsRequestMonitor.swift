@@ -3,7 +3,7 @@ import Foundation
 // Claude からの、「AWS の認証情報を頼む」を、受ける（MCP の処理から、submit で渡される）。
 // 頼みが来たら、承認ウィンドウを出す（「常に許可」済みなら、出さずに許可する）。
 // 許可されたら、鍵を発行して、サンドボックスに書き込み、そのあとで、Claude に返事をする
-final class AwsRequestMonitor {
+final class AwsRequestMonitor: AwsApprovalSubmitting {
     private let grants: GrantManager
 
     // 以下の状態は、メインスレッドだけで読み書きする

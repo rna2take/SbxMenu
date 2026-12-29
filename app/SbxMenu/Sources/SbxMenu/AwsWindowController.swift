@@ -193,11 +193,10 @@ final class AwsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSour
 
         DispatchQueue.global().async {
             do {
-                let list = try SandboxLister.list()
-                let existing = SandboxLister.existingNames()   // 確実に読めたときだけ、値が入る
+                let snapshot = try SandboxLister.snapshot()   // sbx ls は、1 回だけ。existing は、確実に読めたときだけ、値が入る
                 DispatchQueue.main.async {
-                    self.applySandboxes(list)
-                    self.pruneAlwaysAllow(existing: existing)
+                    self.applySandboxes(snapshot.sandboxes)
+                    self.pruneAlwaysAllow(existing: snapshot.existing)
                 }
             } catch {
                 DispatchQueue.main.async {

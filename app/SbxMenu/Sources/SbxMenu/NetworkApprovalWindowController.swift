@@ -37,16 +37,21 @@ final class NetworkApprovalWindowController: NSObject, NSWindowDelegate {
     private func buildContent() {
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 380))
 
-        var lines: [String] = []
-        for target in request.targets {
-            lines.append("・\(target.label)")
-            if let warning = target.warning { lines.append("    \(warning)") }
-        }
-        let message = "サンドボックス「\(request.sandbox)」の Claude が、\n次の通信を、求めています。\n\n" + lines.joined(separator: "\n")
-        let label = NSTextField(wrappingLabelWithString: message)
-        label.frame = NSRect(x: 20, y: 176, width: 480, height: 184)
-        label.isSelectable = true
-        content.addSubview(label)
+        // 宛先が多いとき（最大 10 件。警告の行も付く）も、見切れないよう、スクロールできる欄に出す
+        let scroll = NSScrollView(frame: NSRect(x: 20, y: 176, width: 480, height: 184))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 184))
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.font = NSFont.systemFont(ofSize: 13)
+        textView.string = NetworkApprovalText.message(for: request)
+        textView.autoresizingMask = [.width]
+        textView.isVerticallyResizable = true
+        scroll.documentView = textView
+        content.addSubview(scroll)
 
         let noteLabel = NSTextField(labelWithString: "Claude へのメッセージ（任意。拒否の理由、許可のときの注意など）:")
         noteLabel.frame = NSRect(x: 20, y: 146, width: 480, height: 20)

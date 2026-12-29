@@ -43,7 +43,8 @@ struct Approval {
     }
 }
 
-struct AppError: LocalizedError {
+struct AppError: LocalizedError, CustomStringConvertible {
     let message: String
     var errorDescription: String? { message }
+    var description: String { message }   // "\(error)" で、型の名前や、括弧が、付かないようにする
 }

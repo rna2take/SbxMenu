@@ -15,47 +15,66 @@ enum SandboxLister {
         return result.output
     }
 
+    // 配列そのもの、または、配列を値に持つオブジェクトの、どちらでも読めるようにする
+    private static func extractItems(_ object: Any) -> [[String: Any]] {
+        if let array = object as? [[String: Any]] { return array }
+        if let dictionary = object as? [String: Any] {
+            for key in dictionary.keys.sorted() {
+                if let array = dictionary[key] as? [[String: Any]] { return array }
+            }
+        }
+        return []
+    }
+
+    // 1 回の `sbx ls --json` の結果から、一覧（画面用）と、存在する名前（確実に読めたときだけ）を、両方、作る。
+    // 画面を開くたびに、sbx ls を 2 回、実行しないため
+    struct Snapshot {
+        let sandboxes: [Sandbox]
+        let existing: Set<String>?
+    }
+
     // sbx ls --json の項目名は、ドキュメントに書かれていない。
     // 「name」と「workspace」を含むキーを探して読む。読めないときは、診断で、生の出力を確認する
-    static func list() throws -> [Sandbox] {
+    static func snapshot() throws -> Snapshot {
         let result = Shell.run("sbx ls --json")
         guard result.status == 0 else {
             throw AppError(message: "sbx ls に失敗しました: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
 
         let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return [] }
+        if trimmed.isEmpty { return Snapshot(sandboxes: [], existing: []) }
 
         let object: Any
         do {
-            object = try JSONSerialization.jsonObject(
-                with: Data(trimmed.utf8),
-                options: [.fragmentsAllowed]
-            )
+            object = try JSONSerialization.jsonObject(with: Data(trimmed.utf8), options: [.fragmentsAllowed])
         } catch {
             throw AppError(message: "sbx ls の出力を JSON として読めません: \(error)")
         }
-        if object is NSNull { return [] }
+        if object is NSNull { return Snapshot(sandboxes: [], existing: []) }
 
-        // 配列そのもの、または、配列を値に持つオブジェクトの、どちらでも読めるようにする
-        var items: [[String: Any]] = []
-        if let array = object as? [[String: Any]] {
-            items = array
-        } else if let dictionary = object as? [String: Any] {
-            for key in dictionary.keys.sorted() {
-                if let array = dictionary[key] as? [[String: Any]] {
-                    items = array
-                    break
-                }
-            }
-        }
-
+        let items = extractItems(object)
         var sandboxes: [Sandbox] = []
         for item in items {
             guard let name = findName(in: item) else { continue }
             sandboxes.append(Sandbox(name: name, workspace: findWorkspace(in: item)))
         }
-        return sandboxes
+        return Snapshot(sandboxes: sandboxes, existing: strictNames(trimmed: trimmed, items: items))
+    }
+
+    static func list() throws -> [Sandbox] {
+        try snapshot().sandboxes
+    }
+
+    // 確実に読めたときだけ、名前の集合。空でない出力から、1 件も読めない、読めない項目がある → nil
+    private static func strictNames(trimmed: String, items: [[String: Any]]) -> Set<String>? {
+        if trimmed == "null" || trimmed == "[]" { return [] }
+        guard !items.isEmpty else { return nil }
+        var names = Set<String>()
+        for item in items {
+            guard let name = findName(in: item) else { return nil }
+            names.insert(name)
+        }
+        return names
     }
 
     // sbx ls --json の項目（配列）。**確実に読めたときだけ**返す（失敗、読めない、読めない項目がある → nil）。
@@ -71,17 +90,7 @@ enum SandboxLister {
             let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8), options: [.fragmentsAllowed])
         else { return nil }
 
-        var items: [[String: Any]] = []
-        if let array = object as? [[String: Any]] {
-            items = array
-        } else if let dictionary = object as? [String: Any] {
-            for key in dictionary.keys.sorted() {
-                if let array = dictionary[key] as? [[String: Any]] {
-                    items = array
-                    break
-                }
-            }
-        }
+        let items = extractItems(object)
         guard !items.isEmpty else { return nil }   // 空でない出力から、1 件も読めない = 読めていない
         for item in items where findName(in: item) == nil { return nil }
         return items

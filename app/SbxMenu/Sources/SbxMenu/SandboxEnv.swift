@@ -22,7 +22,7 @@ enum SandboxEnv {
 
     // プロファイル名の、確認（英数字と - _ だけ、32 文字まで）。default も、明示されれば、使える
     static func isValidProfileName(_ name: String) -> Bool {
-        name.range(of: "^[A-Za-z0-9_-]{1,32}$", options: .regularExpression) != nil
+        name.range(of: "^[A-Za-z0-9_-]{1,32}\\z", options: .regularExpression) != nil
     }
 
     private static func sectionHeader(_ profile: String) -> String {
@@ -31,6 +31,14 @@ enum SandboxEnv {
 
     private static func profileBegin(_ profile: String) -> String { "# >>> sbxmenu profile \(profile) >>>" }
     private static func profileEnd(_ profile: String) -> String { "# <<< sbxmenu profile \(profile) <<<" }
+
+    // 設定ファイルから、このアプリが書いたブロック（始まりの目印から、終わりの目印まで）を、取り除く awk。
+    // 終わりの目印が、見つからないときは、何も取り除かない（ユーザーの設定を、巻き込んで消さないため）
+    private static func stripBlockAwk(_ profile: String) -> String {
+        let begin = profileBegin(profile)
+        let end = profileEnd(profile)
+        return "awk -v b='\(begin)' -v e='\(end)' '$0==b{buf=$0; inb=1; next} inb{buf=buf \"\\n\" $0; if($0==e){inb=0; buf=\"\"} next} {print} END{if(inb) print buf}'"
+    }
 
     // 鍵の JSON（AWS の credential_process の形式）
     static func credentialJSON(_ credentials: IssuedCredentials) -> String {
@@ -48,14 +56,11 @@ enum SandboxEnv {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    // プロファイルを書く（付与と、更新の両方で使う）。鍵の JSON は、標準入力で渡す
-    static func writeProfile(sandbox: String, profile: String, credentials: IssuedCredentials, region: String?) throws {
-        guard isValidProfileName(profile) else {
-            throw AppError(message: "プロファイル名が正しくありません: \(profile)")
-        }
+    // サンドボックスの中で実行する、プロファイルを書くスクリプト。鍵の JSON は、標準入力で受け取る
+    static func writeScript(profile: String, region: String?) -> String {
         // リージョンは、設定ファイル（config.json）の値。あるときだけ、プロファイルに書く
         let regionCommand = region.map { "echo \(Shell.quote("region = " + $0))" } ?? ":"
-        let script = """
+        return """
         set -eu
         d="$HOME/.aws"
         mkdir -p "$d/sbxmenu"
@@ -67,7 +72,7 @@ enum SandboxEnv {
         cfg="$d/config"
         tmp=$(mktemp)
         if [ -f "$cfg" ]; then
-          awk '/^\(profileBegin(profile))$/{skip=1; next} /^\(profileEnd(profile))$/{skip=0; next} skip!=1{print}' "$cfg" > "$tmp"
+          \(stripBlockAwk(profile)) "$cfg" > "$tmp"
         fi
         if grep -qxF '\(sectionHeader(profile))' "$tmp"; then
           echo "~/.aws/config に、同じ名前のプロファイルが、すでにあります（このアプリが書いたものではありません）: \(profile)" >&2
@@ -84,6 +89,30 @@ enum SandboxEnv {
         cat "$tmp" > "$cfg"
         rm -f "$tmp"
         """
+    }
+
+    // サンドボックスの中で実行する、プロファイルを消すスクリプト
+    static func removeScript(profile: String) -> String {
+        """
+        set -eu
+        d="$HOME/.aws"
+        rm -f "$d/sbxmenu/\(profile).json" "$d/sbxmenu/\(profile).json.tmp"
+        cfg="$d/config"
+        if [ -f "$cfg" ]; then
+          tmp=$(mktemp)
+          \(stripBlockAwk(profile)) "$cfg" > "$tmp"
+          cat "$tmp" > "$cfg"
+          rm -f "$tmp"
+        fi
+        """
+    }
+
+    // プロファイルを書く（付与と、更新の両方で使う）。鍵の JSON は、標準入力で渡す
+    static func writeProfile(sandbox: String, profile: String, credentials: IssuedCredentials, region: String?) throws {
+        guard isValidProfileName(profile) else {
+            throw AppError(message: "プロファイル名が正しくありません: \(profile)")
+        }
+        let script = writeScript(profile: profile, region: region)
         let command = "sbx exec -i \(Shell.quote(sandbox)) bash -c \(Shell.quote(script))"
         let result = Shell.run(command, input: credentialJSON(credentials))
         guard result.status == 0 else {
@@ -95,18 +124,7 @@ enum SandboxEnv {
     // プロファイルを消す（付与の終わりと、停止のとき）
     static func removeProfile(sandbox: String, profile: String) throws {
         guard isValidProfileName(profile) else { return }
-        let script = """
-        set -eu
-        d="$HOME/.aws"
-        rm -f "$d/sbxmenu/\(profile).json" "$d/sbxmenu/\(profile).json.tmp"
-        cfg="$d/config"
-        if [ -f "$cfg" ]; then
-          tmp=$(mktemp)
-          awk '/^\(profileBegin(profile))$/{skip=1; next} /^\(profileEnd(profile))$/{skip=0; next} skip!=1{print}' "$cfg" > "$tmp"
-          cat "$tmp" > "$cfg"
-          rm -f "$tmp"
-        fi
-        """
+        let script = removeScript(profile: profile)
         let result = Shell.run("sbx exec \(Shell.quote(sandbox)) bash -c \(Shell.quote(script))")
         guard result.status == 0 else {
             let reason = result.error.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var awsWindow = AwsWindowController(grants: grants)
     private lazy var blockedWindow = BlockedListWindowController()
     private let socketServer = AppSocketServer()
+    private var wakeObserver: NSObjectProtocol?
+    private var singleInstance: SingleInstance?
 
     // あなたの答えを待っている、Claude の頼み（承認ウィンドウ）の数。頼みが来た、答えた、取り下げられたとき、に、イベントで変わる
     private static let pendingItemTag = 9001
@@ -23,6 +25,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var awsError: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 二重に起動しない（2 つ目が、1 つ目の通信口を、奪ってしまうため）
+        guard let instance = SingleInstance.acquire(in: Config.directory) else {
+            TextDialog.show(
+                title: "SbxMenu は、すでに動いています",
+                text: "メニューバーに、すでに SbxMenu があります。二重には、起動できないため、この SbxMenu は、終了します。"
+            )
+            NSApp.terminate(nil)
+            return
+        }
+        singleInstance = instance
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "sbx"
 
@@ -83,6 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.updateDisplay()
         }
         networkGrants.start()
+
+        // スリープから起きたとき、スリープの間に過ぎた期限を、すぐに処理する
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.grants.handleWake()
+            self?.networkGrants.handleWake()
+        }
 
         // MCP の頼みを受ける（橋渡しのプロセスから、ソケットで届く）
         ApprovalBridge.onSandboxActive = { [weak self] name in self?.grants.sandboxBecameActive(name) }

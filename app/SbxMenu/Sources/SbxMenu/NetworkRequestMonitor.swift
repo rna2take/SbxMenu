@@ -3,7 +3,7 @@ import Foundation
 // Claude からの、「通信の許可を頼む」を、受ける（MCP の処理から、submit で渡される）。
 // 頼みが来たら、承認ウィンドウを出す。許可されたら、sbx に、許可のルールを足して、
 // そのあとで、Claude に返事をする。ユーザーが書いたメッセージは、返事に、付ける
-final class NetworkRequestMonitor {
+final class NetworkRequestMonitor: NetworkApprovalSubmitting {
     private let grants: NetworkGrantManager
 
     // 以下の状態は、メインスレッドだけで読み書きする

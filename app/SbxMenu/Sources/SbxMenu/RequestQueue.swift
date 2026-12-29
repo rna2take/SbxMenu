@@ -51,6 +51,18 @@ struct NetworkRequest: Codable {
     let targets: [NetworkTarget] // 形を確認して、ポートなどを補ったもの
 }
 
+// 通信の承認ウィンドウに出す、本文。すべての宛先（と、ワイルドカードの警告）を、省略せずに、出す
+enum NetworkApprovalText {
+    static func message(for request: NetworkRequest) -> String {
+        var lines: [String] = []
+        for target in request.targets {
+            lines.append("・\(target.label)")
+            if let warning = target.warning { lines.append("    \(warning)") }
+        }
+        return "サンドボックス「\(request.sandbox)」の Claude が、\n次の通信（\(request.targets.count) 件）を、求めています。\n\n" + lines.joined(separator: "\n")
+    }
+}
+
 struct AwsResponse: Codable {
     let allowed: Bool
     let message: String   // Claude に返す文章（鍵の値は、入れない）

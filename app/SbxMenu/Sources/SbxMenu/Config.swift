@@ -14,8 +14,12 @@ struct Config: Codable {
     let grantMinutesOptions: [Int]?     // 承認ウィンドウで選べる、付与の時間（分）。省略すると 15, 60, 480
     let approvalTimeoutSeconds: Int?    // 承認を待つ時間（秒）。省略すると 55。過ぎると、頼みを取り下げる。0 以下は、待ち続ける
 
+    // テストでは、一時フォルダに差し替える（本番では nil）
+    static var directoryOverride: URL?
+
     static var directory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if let override = directoryOverride { return override }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/SbxMenu")
     }
 

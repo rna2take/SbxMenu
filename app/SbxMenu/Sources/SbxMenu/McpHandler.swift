@@ -14,6 +14,9 @@ enum McpHandler {
     static let awsTool = "sbxmenu_request_aws_credentials"
     static let networkTool = "sbxmenu_request_network_access"
 
+    // Claude が希望できる、許可の時間（分）の上限（1 年）。極端に大きい値を、承認の画面に、出さないため
+    static let maxWishedMinutes = 525_600
+
     // 承認を待つ時間（設定の approvalTimeoutSeconds。省略すると 55 秒）。
     // Claude の側が、先に諦めると、返事が届かないので、長くしすぎないこと
     static var approvalTimeout: TimeInterval { Config.approvalTimeout }
@@ -46,6 +49,13 @@ enum McpHandler {
 
         case "ping":
             reply(id, [String: Any]())
+
+        case "notifications/cancelled":
+            // Claude が、呼び出しを取り消した。承認を待っているなら、その頼みを、すぐに取り下げる
+            let params = message["params"] as? [String: Any]
+            if let requestId = params?["requestId"] {
+                ApprovalBridge.cancelRequest(key: ApprovalBridge.callKey(sandbox: sandbox, id: requestId))
+            }
 
         case "tools/list":
             reply(id, ["tools": tools(sandbox: sandbox)])
@@ -121,6 +131,10 @@ enum McpHandler {
             "inputSchema": ["type": "object", "properties": [String: Any]()],
         ]
 
+        // 設定を読めないときは、enum を付けない（空の enum は、どのロールも、選べなくなるため）
+        var roleSchema: [String: Any] = ["type": "string", "description": "ロールの名前"]
+        if !roleNames.isEmpty { roleSchema["enum"] = roleNames }
+
         let aws: [String: Any] = [
             "name": awsTool,
             "description": "このサンドボックス（\(sandbox)）で、AWS CLI や SDK を使うための、一時的な認証情報を頼む。プロファイル名と、ロールの、両方を、指定する（省略は、できない）。Mac のアプリの画面で、ユーザーが、許可か拒否を決める。許可されると、このサンドボックスの ~/.aws/config に、そのプロファイルが作られる。使うときは、aws --profile <プロファイル名> …、または、AWS_PROFILE=<プロファイル名>。鍵の値は、返さない。期限の前に、自動で更新される。AWS を使う前に、まず、これを呼ぶ。使えるロール: \(roleNames.joined(separator: "、"))",
@@ -135,13 +149,10 @@ enum McpHandler {
                     "minutes": [
                         "type": "integer",
                         "minimum": 1,
+                        "maximum": maxWishedMinutes,
                         "description": "希望する許可の時間（分）。省略できる。承認ウィンドウの、入力欄の初期値になる。決めるのは、ユーザー（変えられる）",
                     ] as [String: Any],
-                    "role": [
-                        "type": "string",
-                        "description": "ロールの名前",
-                        "enum": roleNames,
-                    ] as [String: Any],
+                    "role": roleSchema,
                 ] as [String: Any],
                 "required": ["profile", "role"],
             ] as [String: Any],
@@ -237,7 +248,9 @@ enum McpHandler {
     //   - ワイルドカードは、ドメインが、2 階層以上のときだけ（**.com や、全ホストは、受け付けない）
     private static func normalizeHost(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespaces).lowercased()
-        let pattern = "^(\\*{1,2}\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$"
+        // 各ラベル（. で区切った部分）は、英数字で始まり、英数字で終わる（途中は - も可）。末尾の改行は、通さない（\\z）
+        let label = "[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+        let pattern = "^(\\*{1,2}\\.)?\(label)(\\.\(label))*(:[0-9]{1,5})?\\z"
         guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return nil }
 
         var name = trimmed
@@ -265,7 +278,7 @@ enum McpHandler {
 
     // パスは、/ で始まり、使える文字だけで、できていること
     private static func isValidPath(_ text: String) -> Bool {
-        text.range(of: "^/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$", options: .regularExpression) != nil
+        text.range(of: "^/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*\\z", options: .regularExpression) != nil
     }
 
     // 引数から、頼む通信の一覧を、作る。形が、正しくないときは、理由を、返す
@@ -315,7 +328,8 @@ enum McpHandler {
         }
 
         let request = NetworkRequest(id: UUID().uuidString, sandbox: sandbox, targets: parsed.targets)
-        guard let response = ApprovalBridge.requestNetwork(request, timeout: approvalTimeout) else {
+        let key = id.map { ApprovalBridge.callKey(sandbox: sandbox, id: $0) }
+        guard let response = ApprovalBridge.requestNetwork(request, timeout: approvalTimeout, key: key) else {
             replyText(
                 id,
                 "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。拒否されたのではありません。間に合わなかっただけの可能性があります。承認ウィンドウは、閉じました。もう一度頼むかを、ユーザーに確認してください（確認せずに、自分で頼み直さない）。",
@@ -350,14 +364,15 @@ enum McpHandler {
         // 希望の時間（分）は、任意。あるときは、1 以上の整数
         var wishedMinutes: Int?
         if let raw = arguments["minutes"], !(raw is NSNull) {
-            guard let value = raw as? Int, value >= 1 else {
-                replyText(id, "minutes は、1 以上の整数（分）で、指定してください: \(raw)", isError: true)
+            guard let value = raw as? Int, value >= 1, value <= maxWishedMinutes else {
+                replyText(id, "minutes は、1 以上 \(maxWishedMinutes) 以下の整数（分）で、指定してください: \(raw)", isError: true)
                 return
             }
             wishedMinutes = value
         }
         let request = AwsRequest(id: UUID().uuidString, sandbox: sandbox, profile: profile, role: role, minutes: wishedMinutes)
-        guard let response = ApprovalBridge.requestAws(request, timeout: approvalTimeout) else {
+        let key = id.map { ApprovalBridge.callKey(sandbox: sandbox, id: $0) }
+        guard let response = ApprovalBridge.requestAws(request, timeout: approvalTimeout, key: key) else {
             replyText(
                 id,
                 "ユーザーの返事が、時間内（\(Int(approvalTimeout)) 秒）にありませんでした。拒否されたのではありません。間に合わなかっただけの可能性があります。承認ウィンドウは、閉じました。もう一度頼むかを、ユーザーに確認してください（確認せずに、自分で頼み直さない）。",
