@@ -1,0 +1,86 @@
+# SbxMenu のビルドと、テスト。
+#   - main への push と、main 向けのプルリクエスト: ビルドと、テスト（どちらも、読み取りだけの権限）
+#   - main への push だけ: 最新の .app を、リリース「latest」に置く（常に、最新の 1 つだけ。期限なし）
+# 公開リポジトリでは、macOS の標準のランナーは、無料。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # main 向けのプルリクエストだけ（ほかの枝向けでは、動かさない）
+  pull_request:
+    branches: [main]
+
+# 既定は、読み取りだけの権限（書き込みは、下の publish だけに、渡す）
+permissions:
+  contents: read
+
+# 同じ枝の、古い実行は、取り消す
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app/SbxMenu
+    steps:
+      # 公式のアクション（GitHub 自身が提供）だけを使う
+      - uses: actions/checkout@v4
+
+      - name: Swift のバージョン
+        run: swift --version
+
+      - name: ビルド
+        run: swift build
+
+      # テストは、Swift Testing（Swift の道具に含まれる）。Xcode が無い環境でも、動く
+      - name: テスト
+        run: swift test
+
+      - name: .app を作る（簡易署名つき）
+        run: scripts/build-app.sh
+
+      - name: .app の確認
+        run: |
+          plutil -lint .build/app/SbxMenu.app/Contents/Info.plist
+          codesign --verify --verbose=1 .build/app/SbxMenu.app
+          ditto -c -k --keepParent .build/app/SbxMenu.app SbxMenu.zip
+
+      # main への push のときだけ、次の手順（publish）に渡す。プルリクエストでは、作らない
+      # （他の人が作ったアプリが、あなたの main のものと、並ばないように）
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: SbxMenu-app
+          path: app/SbxMenu/SbxMenu.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    # main への push だけ。ビルドと、テストが、成功したときだけ
+    if: github.event_name == 'push'
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # リリースを作るために、この手順だけ、書き込みを許す
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SbxMenu-app
+
+      - name: 最新版を、リリース「latest」に置く（前のものは、消す）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest SbxMenu.zip \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "最新（main）" \
+            --notes "main のコミット ${{ github.sha }} から、CI が作ったものです。簡易署名（ad-hoc）で、Apple の公証は、受けていません。ダウンロードしたものは、Mac の警告で止まることがあります。その場合は、右クリックから「開く」か、xattr -d com.apple.quarantine を使ってください。"

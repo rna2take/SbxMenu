@@ -139,11 +139,13 @@ Docker Sandboxes（`sbx`）のサンドボックスを、Mac のメニューバ�
 
 ## テスト
 
-`app/SbxMenu` で `swift test`（Mac）。**251 件**。要件と、テストの対応は、`Tests/REQUIREMENTS.md`（画面など、自動では確認できない項目の「手動の確認」も、そこにある）。
+`app/SbxMenu` で `swift test`（Mac）。**251 件**。テストの枠組みは、**Swift Testing**。**Xcode が入っていない Mac（コマンドラインツールだけ）では、`swift test` が、動かない**: 最初は、XCTest が見つからず、Swift Testing に移したところ、`@Test` のマクロの実装（`TestingMacros`）が、見つからずに、コンパイルが、止まった（2026-12-29、この Mac で確認）。Xcode が入っている環境（GitHub Actions の macOS ランナーなど）と、Linux では、動く見込み（Linux では、確認済み）。要件と、テストの対応は、`Tests/REQUIREMENTS.md`（画面など、自動では確認できない項目の「手動の確認」も、そこにある）。
 
 - 本物の `sbx`、`aws` は、呼ばない（`Shell.runner` を、偽物に差し替える）。記録ファイルは、一時フォルダ（`Config.directoryOverride`）に作る
 - サンドボックスの中で動くスクリプト（`~/.aws/config` の書き換え）は、手元の bash で、一時フォルダを `HOME` にして、実際に動かす
-- **確認の状況（2026-12-29）:** Linux（Swift 6.1.3、このサンドボックス）で、251 件、すべて成功。Linux では、画面（AppKit）のコードを、コンパイルできないため、**Mac での `swift build` と `swift test` は、未実施**
+- すべてのテストは、`AllTests`（`.serialized`）の中に入れて、1 つずつ、順番に、実行する（`Shell` の差し替えなど、グローバルな状態を、使うため）。各テストは、開始時に、グローバルな状態を、すべて初期化する
+- **CI（GitHub Actions）:** `.github/workflows/ci.yml`。`main` への push と、`main` 向けのプルリクエストで、macOS のランナーが、`swift build`、`swift test`、`scripts/build-app.sh`（`.app` の作成と、簡易署名の確認）を実行する。**`main` への push のときだけ**、最新の `.app`（zip）を、リリース「latest」に置く（毎回、前のものを消して、作り直す。常に、最新の 1 つだけ。期限なし）。プルリクエストでは、`.app` を、作らない。使うアクションは、公式の `actions/checkout@v4`、`actions/upload-artifact@v4`、`actions/download-artifact@v4` だけ。トークンの権限は、既定は読み取りだけで、書き込みは、リリースを作る手順（`publish`）にだけ渡す。ダウンロードした `.app` は、簡易署名（ad-hoc。公証なし）のため、Mac の警告で止まることがある（右クリックから「開く」、または `xattr -d com.apple.quarantine`）。**未確認（まだ、一度も、動かしていない。YAML の構文も、未検証）**
+- **確認の状況（2026-12-29）:** Linux（Swift 6.1.3、このサンドボックス）で、251 件、すべて成功。Xcode のある Mac でのテストは、未確認。Linux では、画面（AppKit）のコードを、コンパイルできないため、**Mac での `swift build` と `swift test` は、未実施**
 
 ## ビルドと実行（Mac で）
 
