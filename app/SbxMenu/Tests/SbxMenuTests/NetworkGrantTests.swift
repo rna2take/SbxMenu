@@ -1,10 +1,13 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
+
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
 
 // 要件 R-GRANT-*（通信）: sbx に許可ルールを足す処理（apply）と、時間つきの許可の記録
 final class NetworkApplyTests: SbxTestCase {
@@ -42,24 +45,24 @@ final class NetworkApplyTests: SbxTestCase {
 
     var rules: FakeRules!
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         rules = FakeRules()
-        shell.dynamic = { [unowned self] command, _ in self.rules.handle(command) }
+        shell.dynamic = { [weak self] command, _ in self?.rules.handle(command) }
     }
 
     func target(_ host: String, _ method: String? = nil, _ path: String? = nil) -> NetworkTarget {
         NetworkTarget(host: host, method: method, path: path)
     }
 
-    func testPermanentGrantUsesAllowAndRecordsNothing() throws {         // R-GRANT-N1
+    @Test func testPermanentGrantUsesAllowAndRecordsNothing() throws {         // R-GRANT-N1
         let result = try NetworkGrantManager.apply(sandbox: "sb", targets: [target("a.com:443")], minutes: nil)
         XCTAssertEqual(shell.commands(containing: "policy allow network"), ["sbx policy allow network --sandbox 'sb' 'a.com:443'"])
         XCTAssertEqual(result.newRules.count, 0)
         XCTAssertTrue(result.message.contains("ずっと"))
     }
 
-    func testTimedGrantRecordsTheNewRuleIdWithExpiry() throws {          // R-GRANT-N2
+    @Test func testTimedGrantRecordsTheNewRuleIdWithExpiry() throws {          // R-GRANT-N2
         let before = Date()
         let result = try NetworkGrantManager.apply(sandbox: "sb", targets: [target("a.com:443")], minutes: 15)
         XCTAssertEqual(result.newRules.count, 1)
@@ -71,13 +74,13 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertTrue(result.message.contains("15 分"))
     }
 
-    func testRulesThatExistedBeforeAreNotRecorded() throws {             // R-GRANT-N3
+    @Test func testRulesThatExistedBeforeAreNotRecorded() throws {             // R-GRANT-N3
         _ = try NetworkGrantManager.apply(sandbox: "sb", targets: [target("old.com:443")], minutes: nil)   // rule1（前からある）
         let result = try NetworkGrantManager.apply(sandbox: "sb", targets: [target("new.com:443")], minutes: 10)
         XCTAssertEqual(result.newRules.map { $0.ruleId }, ["rule2"])
     }
 
-    func testHttpScopeUsesMethodAndPath() throws {                       // R-GRANT-N4
+    @Test func testHttpScopeUsesMethodAndPath() throws {                       // R-GRANT-N4
         _ = try NetworkGrantManager.apply(sandbox: "sb", targets: [
             target("a.com:443", "GET", "/x/**"), target("b.com:443", nil, "/p"), target("c.com:443", "POST", nil),
         ], minutes: nil)
@@ -87,8 +90,9 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(cmds[2], "sbx policy allow network --sandbox 'sb' 'c.com:443' --method 'POST' --path '/**'")
     }
 
-    func testExistingPendingApprovalIsAnsweredInsteadOfAddingARule() throws {   // R-GRANT-N5
-        shell.dynamic = { [unowned self] command, _ in
+    @Test func testExistingPendingApprovalIsAnsweredInsteadOfAddingARule() throws {   // R-GRANT-N5
+        shell.dynamic = { [weak self] command, _ in
+            guard let self = self else { return nil }   // テストが終わったあとに、遅れて呼ばれても、落ちない
             if command.contains("policy approval ls --json") {
                 return CommandResult(status: 0, output: #"[{"id":"ap9","sandbox_name":"sb","title":"a.com:443","detail":""}]"#, error: "")
             }
@@ -99,8 +103,9 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "policy allow network").count, 0)
     }
 
-    func testPendingOfAnotherSandboxIsNotAnswered() throws {            // R-GRANT-N6
-        shell.dynamic = { [unowned self] command, _ in
+    @Test func testPendingOfAnotherSandboxIsNotAnswered() throws {            // R-GRANT-N6
+        shell.dynamic = { [weak self] command, _ in
+            guard let self = self else { return nil }   // テストが終わったあとに、遅れて呼ばれても、落ちない
             if command.contains("policy approval ls --json") {
                 return CommandResult(status: 0, output: #"[{"id":"ap9","sandbox_name":"other","title":"a.com:443","detail":""}]"#, error: "")
             }
@@ -111,8 +116,9 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "policy allow network").count, 1)
     }
 
-    func testScopedTargetAddsARuleEvenIfAPendingApprovalExists() throws {   // R-GRANT-N7
-        shell.dynamic = { [unowned self] command, _ in
+    @Test func testScopedTargetAddsARuleEvenIfAPendingApprovalExists() throws {   // R-GRANT-N7
+        shell.dynamic = { [weak self] command, _ in
+            guard let self = self else { return nil }   // テストが終わったあとに、遅れて呼ばれても、落ちない
             if command.contains("policy approval ls --json") {
                 return CommandResult(status: 0, output: #"[{"id":"ap9","sandbox_name":"sb","title":"a.com:443","detail":""}]"#, error: "")
             }
@@ -123,7 +129,7 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "--method 'GET' --path '/x'").count, 1)
     }
 
-    func testFailureMessageNamesTheTargetAndReason() {                   // R-GRANT-N8
+    @Test func testFailureMessageNamesTheTargetAndReason() {                   // R-GRANT-N8
         rules.failOn = { _ in true }
         XCTAssertThrowsError(try NetworkGrantManager.apply(sandbox: "sb", targets: [target("a.com:443")], minutes: nil)) {
             let text = ($0 as? AppError)?.message ?? "\($0)"
@@ -131,14 +137,14 @@ final class NetworkApplyTests: SbxTestCase {
         }
     }
 
-    func testFailingToListRuleIdsIsAnError() {                           // R-GRANT-N9
+    @Test func testFailingToListRuleIdsIsAnError() {                           // R-GRANT-N9
         shell.dynamic = { command, _ in
             command.contains("policy ls") ? CommandResult(status: 1, output: "", error: "ls failed") : nil
         }
         XCTAssertThrowsError(try NetworkGrantManager.apply(sandbox: "sb", targets: [target("a.com:443")], minutes: 5))
     }
 
-    func testTimedGrantWithoutANewIdSaysTheGrantIsPermanent() throws {   // R-GRANT-N10
+    @Test func testTimedGrantWithoutANewIdSaysTheGrantIsPermanent() throws {   // R-GRANT-N10
         shell.dynamic = { command, _ in
             if command.contains("policy ls") && command.contains("-q") { return CommandResult(status: 0, output: "same", error: "") }
             if command.contains("policy allow network") { return CommandResult(status: 0, output: "", error: "") }
@@ -151,7 +157,7 @@ final class NetworkApplyTests: SbxTestCase {
     }
 
     // 指摘 3: 複数の対象の途中で失敗したら、すでに足した分を、残さない（期限なしで残らない）
-    func testPartialFailureDoesNotLeaveEarlierRulesBehind() {            // R-GRANT-N11
+    @Test func testPartialFailureDoesNotLeaveEarlierRulesBehind() {            // R-GRANT-N11
         rules.failOn = { $0.contains("'c.com:443'") }
         XCTAssertThrowsError(try NetworkGrantManager.apply(
             sandbox: "sb", targets: [target("a.com:443"), target("b.com:443"), target("c.com:443")], minutes: 15
@@ -159,7 +165,7 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(rules.ids, [], "失敗したあとに、ルールが、残った: \(rules.ids)")
     }
 
-    func testPartialFailureAlsoRollsBackPermanentGrants() {              // R-GRANT-N12
+    @Test func testPartialFailureAlsoRollsBackPermanentGrants() {              // R-GRANT-N12
         rules.failOn = { $0.contains("'b.com:443'") }
         XCTAssertThrowsError(try NetworkGrantManager.apply(
             sandbox: "sb", targets: [target("a.com:443"), target("b.com:443")], minutes: nil
@@ -167,7 +173,7 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(rules.ids, [])
     }
 
-    func testRollbackDoesNotRemoveRulesThatExistedBefore() throws {      // R-GRANT-N13
+    @Test func testRollbackDoesNotRemoveRulesThatExistedBefore() throws {      // R-GRANT-N13
         _ = try NetworkGrantManager.apply(sandbox: "sb", targets: [target("keep.com:443")], minutes: nil)   // rule1
         rules.failOn = { $0.contains("'b.com:443'") }
         XCTAssertThrowsError(try NetworkGrantManager.apply(
@@ -177,7 +183,7 @@ final class NetworkApplyTests: SbxTestCase {
     }
 
     // 指摘 4: 同じサンドボックスへの許可が、同時に走っても、それぞれが、自分のルールだけを、記録する
-    func testConcurrentGrantsRecordOnlyTheirOwnRules() {                 // R-GRANT-N14
+    @Test func testConcurrentGrantsRecordOnlyTheirOwnRules() {                 // R-GRANT-N14
         rules.slowAllowSeconds = 0.3
         let manager = NetworkGrantManager()
         var messages: [String] = []
@@ -193,7 +199,7 @@ final class NetworkApplyTests: SbxTestCase {
     }
 
     // 巻き戻しで、取り消せなかったルールは、記録して、あとで、取り消しを、やり直す
-    func testRollbackThatFailsIsRecordedForRetry() {                     // R-GRANT-N17
+    @Test func testRollbackThatFailsIsRecordedForRetry() {                     // R-GRANT-N17
         rules.failOn = { $0.contains("'b.com:443'") }
         let inner = shell.dynamic
         var rmFails = true
@@ -211,7 +217,7 @@ final class NetworkApplyTests: SbxTestCase {
     }
 
     // 巻き戻しのとき、ルールの一覧を読めなかったら、取り消せたか分からないと、伝える（黙って、残さない）
-    func testRollbackThatCannotListRulesTellsTheUser() {                 // R-GRANT-N18
+    @Test func testRollbackThatCannotListRulesTellsTheUser() {                 // R-GRANT-N18
         rules.failOn = { $0.contains("'b.com:443'") }
         let inner = shell.dynamic
         var allowCount = 0
@@ -230,7 +236,7 @@ final class NetworkApplyTests: SbxTestCase {
         }
     }
 
-    func testRollbackRetriesListingBeforeGivingUp() {                    // R-GRANT-N19
+    @Test func testRollbackRetriesListingBeforeGivingUp() {                    // R-GRANT-N19
         rules.failOn = { $0.contains("'b.com:443'") }
         let inner = shell.dynamic
         var allowCount = 0
@@ -249,11 +255,14 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(rules.ids, [])                                    // 再試行で、取り消せた
     }
 
-    func testGrantRecordsRulesToDiskAndCallsCompletionOnMain() {         // R-GRANT-N15
+    @Test func testGrantRecordsRulesToDiskAndCallsCompletionOnMain() {         // R-GRANT-N15
         let manager = NetworkGrantManager()
         var done = false
+        // メインキューの上で動いているかを、確かめる（Thread.isMainThread は、環境によって、メインキューと、一致しない）
+        let key = DispatchSpecificKey<Bool>()
+        DispatchQueue.main.setSpecific(key: key, value: true)
         manager.grant(sandbox: "sb", targets: [target("a.com:443")], minutes: 15) { message, error in
-            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(DispatchQueue.getSpecific(key: key), true, "完了の通知が、メインキューで、呼ばれなかった")
             XCTAssertNil(error)
             XCTAssertNotNil(message)
             done = true
@@ -263,7 +272,7 @@ final class NetworkApplyTests: SbxTestCase {
         XCTAssertEqual(saved?.count, 1)
     }
 
-    func testGrantFailureCallsCompletionWithErrorAndRecordsNothing() {   // R-GRANT-N16
+    @Test func testGrantFailureCallsCompletionWithErrorAndRecordsNothing() {   // R-GRANT-N16
         rules.failOn = { _ in true }
         let manager = NetworkGrantManager()
         var failure: Error?
@@ -288,12 +297,12 @@ final class NetworkExpiryTests: SbxTestCase {
         shell.on("sbx ls --json", output: "[\(items)]")
     }
 
-    func testRulesAreLoadedFromDiskAtInit() {                            // R-EXP-1
+    @Test func testRulesAreLoadedFromDiskAtInit() {                            // R-EXP-1
         writeRules([rule("r1", in: 3600), rule("r2", in: 7200)])
         XCTAssertEqual(NetworkGrantManager().rules.map { $0.ruleId }, ["r1", "r2"])
     }
 
-    func testExpiredRuleIsRemovedAtStartWithForce() {                    // R-EXP-2
+    @Test func testExpiredRuleIsRemovedAtStartWithForce() {                    // R-EXP-2
         writeRules([rule("r1", in: -10)])
         let manager = NetworkGrantManager()
         manager.start()
@@ -303,16 +312,16 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(saved?.count, 0)
     }
 
-    func testFutureRuleIsNotRemoved() {                                  // R-EXP-3
+    @Test func testFutureRuleIsNotRemoved() {                                  // R-EXP-3
         writeRules([rule("r1", in: 3600)])
         let manager = NetworkGrantManager()
         manager.start()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pause(0.3)
         XCTAssertEqual(manager.rules.count, 1)
         XCTAssertEqual(shell.commands(containing: "policy rm network").count, 0)
     }
 
-    func testTimerFiresAtTheExpiryTimeWithoutPolling() {                 // R-EXP-4
+    @Test func testTimerFiresAtTheExpiryTimeWithoutPolling() {                 // R-EXP-4
         writeRules([rule("r1", in: 1.5)])
         let manager = NetworkGrantManager()
         manager.start()
@@ -321,7 +330,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "policy rm network").count, 1)   // ちょうど 1 回だけ
     }
 
-    func testMostUrgentRuleIsHandledFirstThenTheNext() {                 // R-EXP-5
+    @Test func testMostUrgentRuleIsHandledFirstThenTheNext() {                 // R-EXP-5
         writeRules([rule("late", in: 3.0), rule("early", in: 1.0)])
         let manager = NetworkGrantManager()
         manager.start()
@@ -330,7 +339,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(order, ["early", "late"])
     }
 
-    func testHandleWakeRemovesRulesThatExpiredWhileAsleep() {            // R-EXP-6
+    @Test func testHandleWakeRemovesRulesThatExpiredWhileAsleep() {            // R-EXP-6
         writeRules([rule("r1", in: 3600)])
         let manager = NetworkGrantManager()
         manager.start()
@@ -344,7 +353,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "'r9'").count, 1)
     }
 
-    func testRuleAlreadyGoneIsDroppedFromTheRecord() {                   // R-EXP-7
+    @Test func testRuleAlreadyGoneIsDroppedFromTheRecord() {                   // R-EXP-7
         shell.on("policy rm network", status: 1, error: "rule not found")
         writeRules([rule("r1", in: -1)])
         let manager = NetworkGrantManager()
@@ -355,7 +364,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(errors, 0)
     }
 
-    func testFailureKeepsTheRecordReportsAnErrorAndRetries() {           // R-EXP-8
+    @Test func testFailureKeepsTheRecordReportsAnErrorAndRetries() {           // R-EXP-8
         shell.on("policy rm network", status: 1, error: "daemon down")
         sbxLs(["sb"])                                                    // サンドボックスは、ある
         writeRules([rule("r1", in: -1)])
@@ -368,7 +377,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(errors.first, "sb")
     }
 
-    func testRuleOfDeletedSandboxIsDropped() {                           // R-EXP-9
+    @Test func testRuleOfDeletedSandboxIsDropped() {                           // R-EXP-9
         shell.on("policy rm network", status: 1, error: "no such sandbox")
         sbxLs(["other"])                                                 // sb は、一覧に無い
         writeRules([rule("r1", in: -1)])
@@ -377,7 +386,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertTrue(waitUntil { manager.rules.isEmpty })
     }
 
-    func testBrokenRecordFileIsKeptAside() throws {                      // R-EXP-12
+    @Test func testBrokenRecordFileIsKeptAside() throws {                      // R-EXP-12
         let url = tempDir.appendingPathComponent("timed-rules.json")
         try "{ broken".write(to: url, atomically: true, encoding: .utf8)
         _ = NetworkGrantManager()
@@ -385,7 +394,7 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertTrue(names.contains { $0.hasPrefix("timed-rules.json.broken-") })
     }
 
-    func testSameRuleIsNotRemovedTwiceAtTheSameTime() {                  // R-EXP-10
+    @Test func testSameRuleIsNotRemovedTwiceAtTheSameTime() {                  // R-EXP-10
         var slow = true
         shell.dynamic = { command, _ in
             if command.contains("policy rm network") { if slow { Thread.sleep(forTimeInterval: 0.4) }; return CommandResult(status: 0, output: "", error: "") }
@@ -401,8 +410,9 @@ final class NetworkExpiryTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "policy rm network").count, 1)
     }
 
-    func testBrokenRecordFileIsTreatedAsEmpty() throws {                 // R-EXP-11
+    @Test func testBrokenRecordFileIsTreatedAsEmpty() throws {                 // R-EXP-11
         try "{ broken".write(to: tempDir.appendingPathComponent("timed-rules.json"), atomically: true, encoding: .utf8)
         XCTAssertEqual(NetworkGrantManager().rules.count, 0)
     }
+}
 }

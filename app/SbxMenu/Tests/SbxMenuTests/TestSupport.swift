@@ -1,5 +1,5 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
@@ -39,18 +39,34 @@ final class FakeShell {
         lock.lock(); defer { lock.unlock() }
         return calls.map { $0.command }.filter { $0.contains(text) }
     }
+    var callsList: [(command: String, input: String?)] {
+        lock.lock(); defer { lock.unlock() }
+        return calls
+    }
     var allCommands: [String] {
         lock.lock(); defer { lock.unlock() }
         return calls.map { $0.command }
     }
 }
 
-class SbxTestCase: XCTestCase {
+class SbxTestCase: SbxBase {
     var tempDir: URL!
     var shell: FakeShell!
 
-    override func setUp() {
-        super.setUp()
+    // すべてのグローバルな状態を、初期値に戻す。**各テストの開始時**に行う
+    // （後片づけ（deinit）は、次のテストの開始と、重なることがあるため、頼らない）
+    static func resetGlobals() {
+        Shell.runner = nil
+        Shell.shellPath = "/bin/zsh"
+        Config.directoryOverride = nil
+        ApprovalBridge.networkMonitor = nil
+        ApprovalBridge.awsMonitor = nil
+        ApprovalBridge.onSandboxActive = nil
+    }
+
+    override init() {
+        super.init()
+        SbxTestCase.resetGlobals()
         // Unix ソケットのパスの長さの上限（Mac は 104 文字）に収めるため、短い場所と名前にする
         tempDir = URL(fileURLWithPath: "/tmp").appendingPathComponent("sbxt-" + UUID().uuidString.prefix(8))
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -59,14 +75,9 @@ class SbxTestCase: XCTestCase {
         shell.install()
     }
 
-    override func tearDown() {
-        Shell.runner = nil
-        Config.directoryOverride = nil
-        ApprovalBridge.networkMonitor = nil
-        ApprovalBridge.awsMonitor = nil
-        ApprovalBridge.onSandboxActive = nil
+    // 自分が作った一時フォルダだけを、消す（グローバルな状態には、触れない）
+    deinit {
         try? FileManager.default.removeItem(at: tempDir)
-        super.tearDown()
     }
 
     // メインキューの処理（DispatchQueue.main.async）も、進めながら、条件が満たされるまで待つ
@@ -75,7 +86,7 @@ class SbxTestCase: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            pause(0.01)
         }
         return condition()
     }

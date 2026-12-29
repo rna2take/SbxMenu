@@ -1,17 +1,20 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
 
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
+
 // 要件 R-NET-*: ツール sbxmenu_request_network_access（頼む通信の形の確認と、答えの返し方）
 final class McpNetworkToolTests: McpTestCase {
     var monitor: FakeNetworkMonitor!
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         monitor = FakeNetworkMonitor()
         ApprovalBridge.networkMonitor = monitor
     }
@@ -26,23 +29,23 @@ final class McpNetworkToolTests: McpTestCase {
         return monitor.requests.last?.targets.map { $0.host }
     }
 
-    func testPortDefaultsTo443() {                                      // R-NET-1
+    @Test func testPortDefaultsTo443() {                                      // R-NET-1
         XCTAssertEqual(acceptedHosts("Example.COM"), ["example.com:443"])
     }
 
-    func testExplicitPortIsKept() {                                     // R-NET-2
+    @Test func testExplicitPortIsKept() {                                     // R-NET-2
         XCTAssertEqual(acceptedHosts("example.com:8443"), ["example.com:8443"])
         XCTAssertEqual(acceptedHosts("example.com:1"), ["example.com:1"])
         XCTAssertEqual(acceptedHosts("example.com:65535"), ["example.com:65535"])
     }
 
-    func testInvalidPortsAreRejected() {                                // R-NET-3
+    @Test func testInvalidPortsAreRejected() {                                // R-NET-3
         for host in ["example.com:0", "example.com:65536", "example.com:99999", "example.com:abc", "example.com:"] {
             XCTAssertNil(acceptedHosts(host), host)
         }
     }
 
-    func testWildcardsAreAcceptedOnlyWithTwoOrMoreLevels() {            // R-NET-4
+    @Test func testWildcardsAreAcceptedOnlyWithTwoOrMoreLevels() {            // R-NET-4
         XCTAssertEqual(acceptedHosts("*.example.com"), ["*.example.com:443"])
         XCTAssertEqual(acceptedHosts("**.example.com"), ["**.example.com:443"])
         XCTAssertNil(acceptedHosts("**.com"))
@@ -51,7 +54,7 @@ final class McpNetworkToolTests: McpTestCase {
         XCTAssertNil(acceptedHosts("**"))
     }
 
-    func testMalformedHostsAreRejected() {                              // R-NET-5
+    @Test func testMalformedHostsAreRejected() {                              // R-NET-5
         for host in ["", " ", "-bad.com", "bad-.com", "exa mple.com", "http://example.com", "example.com/path",
                      "exa_mple.com", "例え.jp", "a..b", "*.", "***.example.com"] {
             let result = acceptedHosts(host)
@@ -60,12 +63,12 @@ final class McpNetworkToolTests: McpTestCase {
     }
 
     // 指摘 9: 末尾の改行を、通してしまわない
-    func testHostWithTrailingNewlineIsRejected() {                      // R-NET-6
+    @Test func testHostWithTrailingNewlineIsRejected() {                      // R-NET-6
         XCTAssertNil(acceptedHosts("evil.com\n"))
         XCTAssertNil(acceptedHosts("evil.com:443\n"))
     }
 
-    func testMethodIsUppercasedAndValidated() {                         // R-NET-7
+    @Test func testMethodIsUppercasedAndValidated() {                         // R-NET-7
         monitor.responder = { _ in AwsResponse(allowed: true, message: "ok") }
         XCTAssertFalse(request([["host": "a.com", "method": "get"]])?.isError ?? true)
         XCTAssertEqual(monitor.requests.last?.targets.first?.method, "GET")
@@ -77,7 +80,7 @@ final class McpNetworkToolTests: McpTestCase {
         }
     }
 
-    func testEmptyMethodAndPathMeanUnspecified() {                      // R-NET-8
+    @Test func testEmptyMethodAndPathMeanUnspecified() {                      // R-NET-8
         _ = request([["host": "a.com", "method": "", "path": ""]])
         let target = monitor.requests.last?.targets.first
         XCTAssertNil(target?.method)
@@ -85,7 +88,7 @@ final class McpNetworkToolTests: McpTestCase {
         XCTAssertFalse(target?.hasHttpScope ?? true)
     }
 
-    func testPathValidation() {                                         // R-NET-9
+    @Test func testPathValidation() {                                         // R-NET-9
         for path in ["/", "/v1/**", "/repos/org/project/**", "/a_b-c.d~e", "/a%20b", "/x?y"] {
             let reply = request([["host": "a.com", "path": path]])
             if path == "/x?y" { XCTAssertTrue(reply?.isError ?? false, path) } else { XCTAssertFalse(reply?.isError ?? true, path) }
@@ -96,11 +99,11 @@ final class McpNetworkToolTests: McpTestCase {
     }
 
     // 指摘 9: 末尾の改行を、通してしまわない
-    func testPathWithTrailingNewlineIsRejected() {                      // R-NET-10
+    @Test func testPathWithTrailingNewlineIsRejected() {                      // R-NET-10
         XCTAssertTrue(request([["host": "a.com", "path": "/x\n"]])?.isError ?? false)
     }
 
-    func testTargetsCountLimits() {                                     // R-NET-11
+    @Test func testTargetsCountLimits() {                                     // R-NET-11
         XCTAssertTrue(request([])?.isError ?? false)
         let eleven = (1...11).map { ["host": "h\($0).com"] }
         XCTAssertTrue(request(eleven)?.isError ?? false)
@@ -109,27 +112,27 @@ final class McpNetworkToolTests: McpTestCase {
         XCTAssertEqual(monitor.requests.last?.targets.count, 10)
     }
 
-    func testDuplicateTargetsAreMerged() {                              // R-NET-12
+    @Test func testDuplicateTargetsAreMerged() {                              // R-NET-12
         _ = request([["host": "a.com"], ["host": "A.com:443"], ["host": "a.com", "method": "GET"]])
         XCTAssertEqual(monitor.requests.last?.targets.count, 2)
     }
 
-    func testLegacyHostsFormIsStillAccepted() {                         // R-NET-13
+    @Test func testLegacyHostsFormIsStillAccepted() {                         // R-NET-13
         let reply = tool(McpHandler.networkTool, ["hosts": ["a.com", "b.com"]])
         XCTAssertFalse(reply?.isError ?? true)
         XCTAssertEqual(monitor.requests.last?.targets.map { $0.host }, ["a.com:443", "b.com:443"])
     }
 
-    func testMissingTargetsIsAnError() {                                // R-NET-14
+    @Test func testMissingTargetsIsAnError() {                                // R-NET-14
         XCTAssertTrue(tool(McpHandler.networkTool, [:])?.isError ?? false)
     }
 
-    func testRequestCarriesTheSandboxFromTheBridgeNotFromArguments() {   // R-NET-15
+    @Test func testRequestCarriesTheSandboxFromTheBridgeNotFromArguments() {   // R-NET-15
         _ = tool(McpHandler.networkTool, ["targets": [["host": "a.com"]], "sandbox": "other"], sandbox: "mine")
         XCTAssertEqual(monitor.requests.last?.sandbox, "mine")
     }
 
-    func testAllowedAndDeniedAnswersAreReturnedAsIs() {                 // R-NET-16
+    @Test func testAllowedAndDeniedAnswersAreReturnedAsIs() {                 // R-NET-16
         monitor.responder = { _ in AwsResponse(allowed: true, message: "許可しました: a.com") }
         var reply = request([["host": "a.com"]])
         XCTAssertEqual(reply?.text, "許可しました: a.com")
@@ -140,7 +143,7 @@ final class McpNetworkToolTests: McpTestCase {
         XCTAssertTrue(reply?.isError ?? false)
     }
 
-    func testTimeoutSaysItIsNotADenialAndCancelsTheRequest() {          // R-NET-17
+    @Test func testTimeoutSaysItIsNotADenialAndCancelsTheRequest() {          // R-NET-17
         writeConfig(#"{ "roles": [], "approvalTimeoutSeconds": 1 }"#)
         monitor.responder = { _ in nil }
         let reply = request([["host": "a.com"]])
@@ -157,8 +160,8 @@ final class McpCancelTests: McpTestCase {
     var monitor: FakeNetworkMonitor!
     var awsMonitor: FakeAwsMonitor!
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         writeConfig(#"{ "roles": [ { "name": "readonly", "arn": "arn:aws:iam::123456789012:role/r" } ], "approvalTimeoutSeconds": 0 }"#)   // 待ち続ける
         monitor = FakeNetworkMonitor(); monitor.responder = { _ in nil }
         awsMonitor = FakeAwsMonitor(); awsMonitor.responder = { _ in nil }
@@ -186,7 +189,7 @@ final class McpCancelTests: McpTestCase {
         _ = call(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": requestId]], sandbox: sandbox)
     }
 
-    func testCancelledCallWithdrawsTheApprovalAndReturns() {              // R-CANCEL-1
+    @Test func testCancelledCallWithdrawsTheApprovalAndReturns() {              // R-CANCEL-1
         let pending = startNetworkCall(id: 5)
         XCTAssertTrue(waitUntil { self.monitor.requests.count == 1 })
         XCTAssertFalse(isFinished(pending))                              // 待っている（待ち時間は、無制限）
@@ -195,29 +198,29 @@ final class McpCancelTests: McpTestCase {
         XCTAssertTrue(waitUntil { self.monitor.cancelled == [self.monitor.requests[0].id] })   // ウィンドウも、閉じる
     }
 
-    func testCancelOfAnotherRequestIdDoesNothing() {                     // R-CANCEL-2
+    @Test func testCancelOfAnotherRequestIdDoesNothing() {                     // R-CANCEL-2
         let pending = startNetworkCall(id: 5)
         XCTAssertTrue(waitUntil { self.monitor.requests.count == 1 })
         cancel(6)
         cancel("5")                                                      // 型が違う id（文字列）も、別の呼び出し
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         XCTAssertFalse(isFinished(pending))
         XCTAssertEqual(monitor.cancelled.count, 0)
         cancel(5)                                                        // 後始末
         XCTAssertTrue(waitUntil { self.isFinished(pending) })
     }
 
-    func testCancelFromAnotherSandboxDoesNothing() {                     // R-CANCEL-3
+    @Test func testCancelFromAnotherSandboxDoesNothing() {                     // R-CANCEL-3
         let pending = startNetworkCall(id: 5, sandbox: "boxA")
         XCTAssertTrue(waitUntil { self.monitor.requests.count == 1 })
         cancel(5, sandbox: "boxB")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         XCTAssertFalse(isFinished(pending))
         cancel(5, sandbox: "boxA")
         XCTAssertTrue(waitUntil { self.isFinished(pending) })
     }
 
-    func testStringIdsAreMatchedToo() {                                  // R-CANCEL-4
+    @Test func testStringIdsAreMatchedToo() {                                  // R-CANCEL-4
         let pending = Pending()
         DispatchQueue.global().async {
             let reply = McpHandler.respond(to: ["jsonrpc": "2.0", "id": "abc-1", "method": "tools/call",
@@ -229,7 +232,7 @@ final class McpCancelTests: McpTestCase {
         XCTAssertTrue(waitUntil { self.isFinished(pending) })
     }
 
-    func testCancelOfAnAwsRequestWithdrawsIt() {                         // R-CANCEL-5
+    @Test func testCancelOfAnAwsRequestWithdrawsIt() {                         // R-CANCEL-5
         let pending = Pending()
         DispatchQueue.global().async {
             let reply = McpHandler.respond(to: ["jsonrpc": "2.0", "id": 9, "method": "tools/call",
@@ -242,16 +245,16 @@ final class McpCancelTests: McpTestCase {
         XCTAssertTrue(waitUntil { self.awsMonitor.cancelled.count == 1 })
     }
 
-    func testCancelWithoutAMatchingCallIsHarmless() {                    // R-CANCEL-6
+    @Test func testCancelWithoutAMatchingCallIsHarmless() {                    // R-CANCEL-6
         XCTAssertNil(call(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 99]]))
         XCTAssertNil(call(["jsonrpc": "2.0", "method": "notifications/cancelled"]))
     }
 
-    func testAnsweredRequestIsNotCancelledLater() {                      // R-CANCEL-7
+    @Test func testAnsweredRequestIsNotCancelledLater() {                      // R-CANCEL-7
         monitor.responder = { _ in AwsResponse(allowed: true, message: "ok") }
         _ = tool(McpHandler.networkTool, ["targets": [["host": "a.com"]]])
         cancel(1)                                                        // 答え済みの呼び出しの、取り消し
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pause(0.3)
         XCTAssertEqual(monitor.cancelled.count, 0)
     }
 }
@@ -266,7 +269,7 @@ final class McpPendingAndPolicyToolTests: McpTestCase {
     ]
     """#
 
-    func testListsOnlyThisSandboxesApprovals() {                        // R-POL-1
+    @Test func testListsOnlyThisSandboxesApprovals() {                        // R-POL-1
         shell.on("policy approval ls --json", output: sample)
         let reply = tool(McpHandler.pendingTool, sandbox: "sb1")
         XCTAssertFalse(reply?.isError ?? true)
@@ -276,49 +279,50 @@ final class McpPendingAndPolicyToolTests: McpTestCase {
         XCTAssertFalse(reply?.text.contains("secret.example") == true)  // ほかのサンドボックスの分は、返さない
     }
 
-    func testMultilineDetailIsJoined() {                                // R-POL-2
+    @Test func testMultilineDetailIsJoined() {                                // R-POL-2
         shell.on("policy approval ls --json", output: sample)
         let reply = tool(McpHandler.pendingTool, sandbox: "sb1")
         XCTAssertTrue(reply?.text.contains("line1 / line2") == true)
     }
 
-    func testEmptyMessage() {                                           // R-POL-3
+    @Test func testEmptyMessage() {                                           // R-POL-3
         shell.on("policy approval ls --json", output: "[]")
         let reply = tool(McpHandler.pendingTool, sandbox: "sb1")
         XCTAssertFalse(reply?.isError ?? true)
         XCTAssertTrue(reply?.text.contains("ありません") == true)
     }
 
-    func testCommandFailureIsAnError() {                                // R-POL-4
+    @Test func testCommandFailureIsAnError() {                                // R-POL-4
         shell.on("policy approval ls --json", status: 1, error: "boom")
         let reply = tool(McpHandler.pendingTool, sandbox: "sb1")
         XCTAssertTrue(reply?.isError ?? false)
         XCTAssertTrue(reply?.text.contains("boom") == true)
     }
 
-    func testSignedOutGivesTheSignInGuidance() {                        // R-POL-5
+    @Test func testSignedOutGivesTheSignInGuidance() {                        // R-POL-5
         shell.on("policy approval ls --json", status: 1, error: "error: not signed in to Docker")
         XCTAssertEqual(tool(McpHandler.pendingTool, sandbox: "sb1")?.text, SbxLogin.claudeMessage)
         shell.on("policy ls", status: 1, error: "error: not signed in to Docker")
         XCTAssertEqual(tool(McpHandler.policyTool, sandbox: "sb1")?.text, SbxLogin.claudeMessage)
     }
 
-    func testBrokenJSONIsAnError() {                                    // R-POL-6
+    @Test func testBrokenJSONIsAnError() {                                    // R-POL-6
         shell.on("policy approval ls --json", output: "{ broken")
         XCTAssertTrue(tool(McpHandler.pendingTool, sandbox: "sb1")?.isError ?? false)
     }
 
-    func testPolicyStatusRunsForThisSandboxOnly() {                     // R-POL-7
+    @Test func testPolicyStatusRunsForThisSandboxOnly() {                     // R-POL-7
         shell.on("policy ls", output: "RULES")
         let reply = tool(McpHandler.policyTool, sandbox: "my-box")
         XCTAssertEqual(reply?.text, "RULES")
         XCTAssertEqual(shell.allCommands.last, "sbx policy ls 'my-box' --wide")
     }
 
-    func testPolicyStatusFailure() {                                    // R-POL-8
+    @Test func testPolicyStatusFailure() {                                    // R-POL-8
         shell.on("policy ls", status: 2, error: "bad")
         let reply = tool(McpHandler.policyTool, sandbox: "sb1")
         XCTAssertTrue(reply?.isError ?? false)
         XCTAssertTrue(reply?.text.contains("bad") == true)
     }
+}
 }

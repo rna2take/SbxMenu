@@ -1,10 +1,13 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
+
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
 
 // 出力（標準出力の代わり）を、集める
 final class OutputCollector {
@@ -19,15 +22,14 @@ final class OutputCollector {
 final class AppSocketTests: SbxTestCase {
     var server: AppSocketServer!
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         server = AppSocketServer()
         XCTAssertTrue(server.start())
     }
 
-    override func tearDown() {
+    deinit {
         server.stop()
-        super.tearDown()
     }
 
     // 1 件を送って、返事の 1 行を、受け取る（メインスレッドは、待っている間も、進める）
@@ -51,27 +53,27 @@ final class AppSocketTests: SbxTestCase {
         LocalSocket.jsonLine(["sandbox": sandbox, "message": message])!
     }
 
-    func testPingRoundTrip() {                                           // R-SOCK-1
+    @Test func testPingRoundTrip() {                                           // R-SOCK-1
         let reply = exchange(envelope(["jsonrpc": "2.0", "id": 7, "method": "ping"]))
         let response = (reply.flatMap { LocalSocket.parse($0) })?["response"] as? [String: Any]
         XCTAssertEqual(response?["id"] as? Int, 7)
         XCTAssertNotNil(response?["result"])
     }
 
-    func testNotificationsGetAnEmptyEnvelope() {                         // R-SOCK-2
+    @Test func testNotificationsGetAnEmptyEnvelope() {                         // R-SOCK-2
         let reply = exchange(envelope(["jsonrpc": "2.0", "method": "notifications/initialized"]))
         let parsed = reply.flatMap { LocalSocket.parse($0) }
         XCTAssertNotNil(parsed)
         XCTAssertNil(parsed?["response"])
     }
 
-    func testGarbageAndIncompleteEnvelopesGetNoAnswer() {                // R-SOCK-3
+    @Test func testGarbageAndIncompleteEnvelopesGetNoAnswer() {                // R-SOCK-3
         XCTAssertNil(exchange("not json at all"))
         XCTAssertNil(exchange(#"{"message":{"method":"ping","id":1}}"#))            // sandbox が無い
         XCTAssertNil(exchange(#"{"sandbox":"sb1"}"#))                                // message が無い
     }
 
-    func testTheSandboxComesFromTheEnvelopeAndIsolatesTheAnswer() {      // R-SOCK-4
+    @Test func testTheSandboxComesFromTheEnvelopeAndIsolatesTheAnswer() {      // R-SOCK-4
         shell.on("policy approval ls --json", output: #"[{"id":"a","sandbox_name":"boxA","title":"A.com:443","detail":""},{"id":"b","sandbox_name":"boxB","title":"B.com:443","detail":""}]"#)
         let message: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                        "params": ["name": McpHandler.pendingTool, "arguments": [String: Any]()]]
@@ -86,14 +88,14 @@ final class AppSocketTests: SbxTestCase {
         XCTAssertTrue(b.contains("B.com") && !b.contains("A.com"), b)
     }
 
-    func testSandboxActiveIsReportedOnEveryCall() {                      // R-SOCK-5
+    @Test func testSandboxActiveIsReportedOnEveryCall() {                      // R-SOCK-5
         var seen: [String] = []
         ApprovalBridge.onSandboxActive = { seen.append($0) }
         _ = exchange(envelope(["jsonrpc": "2.0", "id": 1, "method": "ping"], sandbox: "boxX"))
         XCTAssertTrue(waitUntil { seen == ["boxX"] })
     }
 
-    func testWatchReturnsStartTimeAndStaysOpenUntilTheAppStops() {       // R-SOCK-6
+    @Test func testWatchReturnsStartTimeAndStaysOpenUntilTheAppStops() {       // R-SOCK-6
         let lock = NSLock()
         var first: String?
         var closedAfterStop = false
@@ -109,24 +111,24 @@ final class AppSocketTests: SbxTestCase {
         XCTAssertTrue(waitUntil { lock.lock(); defer { lock.unlock() }; return first != nil })
         let started = (first.flatMap { LocalSocket.parse($0) })?["appStart"] as? Double
         XCTAssertEqual(started ?? 0, AppSocketServer.startedAt, accuracy: 0.001)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         lock.lock(); XCTAssertFalse(closedAfterStop, "アプリが動いている間は、つないだままのはず"); lock.unlock()
         server.stop()
         XCTAssertTrue(waitUntil { lock.lock(); defer { lock.unlock() }; return closedAfterStop })
     }
 
-    func testStopMakesTheAppUnreachable() {                              // R-SOCK-7
+    @Test func testStopMakesTheAppUnreachable() {                              // R-SOCK-7
         XCTAssertNotNil(LocalSocket.connectToApp().map { close($0); return 1 })
         server.stop()
         XCTAssertNil(LocalSocket.connectToApp())
     }
 
-    func testSocketFileIsOwnerOnly() throws {                            // R-SOCK-8
+    @Test func testSocketFileIsOwnerOnly() throws {                            // R-SOCK-8
         let mode = (try FileManager.default.attributesOfItem(atPath: LocalSocket.path)[.posixPermissions] as? NSNumber)?.intValue
         XCTAssertEqual(mode, 0o600)
     }
 
-    func testStaleSocketFileFromAPreviousRunIsReplaced() {               // R-SOCK-9
+    @Test func testStaleSocketFileFromAPreviousRunIsReplaced() {               // R-SOCK-9
         server.stop()
         FileManager.default.createFile(atPath: LocalSocket.path, contents: Data("stale".utf8))
         let again = AppSocketServer()
@@ -135,7 +137,7 @@ final class AppSocketTests: SbxTestCase {
         again.stop()
     }
 
-    func testLineHelpersRoundTrip() {                                    // R-SOCK-10
+    @Test func testLineHelpersRoundTrip() {                                    // R-SOCK-10
         let json = LocalSocket.jsonLine(["b": 1, "a": "x"])
         XCTAssertEqual(json, #"{"a":"x","b":1}"#)                        // キーの順は、固定
         XCTAssertEqual(LocalSocket.parse(json!)?["a"] as? String, "x")
@@ -145,13 +147,13 @@ final class AppSocketTests: SbxTestCase {
 }
 
 final class AppSocketPathTests: SbxTestCase {
-    func testTooLongPathIsRefusedInsteadOfCrashing() {                   // R-SOCK-11
+    @Test func testTooLongPathIsRefusedInsteadOfCrashing() {                   // R-SOCK-11
         Config.directoryOverride = tempDir.appendingPathComponent(String(repeating: "x", count: 200))
         XCTAssertNil(LocalSocket.makeListener())
         XCTAssertNil(LocalSocket.connectToApp())
     }
 
-    func testNoAppMeansNoConnection() {                                  // R-SOCK-12
+    @Test func testNoAppMeansNoConnection() {                                  // R-SOCK-12
         XCTAssertNil(LocalSocket.connectToApp())
     }
 }
@@ -162,17 +164,16 @@ final class McpBridgeTests: SbxTestCase {
     var bridge: McpBridge!
     var output: OutputCollector!
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         output = OutputCollector()
         bridge = McpBridge(sandbox: "boxA") { [output] in output!.add($0) }
         bridge.retryInterval = 0.1
     }
 
-    override func tearDown() {
+    deinit {
         bridge.stopWatching()
         server?.stop()
-        super.tearDown()
     }
 
     func startApp() { server = AppSocketServer(); XCTAssertTrue(server!.start()) }
@@ -181,7 +182,7 @@ final class McpBridgeTests: SbxTestCase {
 
     // --- アプリが動いていないとき
 
-    func testAppDownGivesFallbackAnswers() {                             // R-BR-1
+    @Test func testAppDownGivesFallbackAnswers() {                             // R-BR-1
         bridge.process(["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18"]])
         bridge.process(["jsonrpc": "2.0", "id": 2, "method": "ping"])
         bridge.process(["jsonrpc": "2.0", "id": 3, "method": "tools/list"])
@@ -199,21 +200,21 @@ final class McpBridgeTests: SbxTestCase {
         XCTAssertEqual((replies[4]["error"] as? [String: Any])?["code"] as? Int, -32601)
     }
 
-    func testAppDownGivesNoAnswerToNotifications() {                     // R-BR-2
+    @Test func testAppDownGivesNoAnswerToNotifications() {                     // R-BR-2
         bridge.process(["jsonrpc": "2.0", "method": "notifications/initialized"])
         XCTAssertEqual(output.all.count, 0)
     }
 
     // --- アプリが動いているとき
 
-    func testForwardsToTheAppAndWritesTheAnswer() {                      // R-BR-3
+    @Test func testForwardsToTheAppAndWritesTheAnswer() {                      // R-BR-3
         startApp()
         bridge.process(["jsonrpc": "2.0", "id": 9, "method": "ping"])
         XCTAssertEqual(output.objects.first?["id"] as? Int, 9)
         XCTAssertNotNil(output.objects.first?["result"])
     }
 
-    func testTheBridgesSandboxIsUsedNotOneInTheMessage() {               // R-BR-4
+    @Test func testTheBridgesSandboxIsUsedNotOneInTheMessage() {               // R-BR-4
         shell.on("policy approval ls --json", output: #"[{"id":"a","sandbox_name":"boxA","title":"mine.com:443","detail":""},{"id":"b","sandbox_name":"boxB","title":"other.com:443","detail":""}]"#)
         startApp()
         bridge.process(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "sandbox": "boxB",
@@ -222,22 +223,22 @@ final class McpBridgeTests: SbxTestCase {
         XCTAssertTrue(text.contains("mine.com") && !text.contains("other.com"), text)
     }
 
-    func testNotificationsToTheAppProduceNoOutput() {                    // R-BR-5
+    @Test func testNotificationsToTheAppProduceNoOutput() {                    // R-BR-5
         startApp()
         bridge.process(["jsonrpc": "2.0", "method": "notifications/initialized"])
         XCTAssertEqual(output.all.count, 0)
     }
 
-    func testEmptyAndBrokenLinesAreIgnored() {                           // R-BR-6
+    @Test func testEmptyAndBrokenLinesAreIgnored() {                           // R-BR-6
         startApp()
         bridge.handle(line: "")
         bridge.handle(line: "not json")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pause(0.3)
         XCTAssertEqual(output.all.count, 0)
     }
 
     // 指摘 6: 承認を待っている呼び出しが、あとのメッセージ（ping など）を、止めない
-    func testAPendingApprovalDoesNotBlockLaterMessages() {               // R-BR-7
+    @Test func testAPendingApprovalDoesNotBlockLaterMessages() {               // R-BR-7
         writeConfig(#"{ "roles": [], "approvalTimeoutSeconds": 3 }"#)
         let monitor = FakeNetworkMonitor()
         monitor.responder = { _ in nil }                                 // 答えない
@@ -254,7 +255,7 @@ final class McpBridgeTests: SbxTestCase {
         XCTAssertTrue(waitUntil(timeout: 8) { self.output.objects.contains { $0["id"] as? Int == 1 } })
     }
 
-    func testTwoApprovalsCanBeWaitedForAtTheSameTime() {                 // R-BR-8
+    @Test func testTwoApprovalsCanBeWaitedForAtTheSameTime() {                 // R-BR-8
         writeConfig(#"{ "roles": [], "approvalTimeoutSeconds": 3 }"#)
         let monitor = FakeNetworkMonitor()
         monitor.responder = { _ in nil }
@@ -268,7 +269,7 @@ final class McpBridgeTests: SbxTestCase {
     }
 
     // 指摘 6: Claude が、承認待ちの呼び出しを取り消したら、橋渡しを通って、アプリの承認の頼みも、取り下げられる
-    func testCancelNotificationThroughTheBridgeWithdrawsTheApproval() {   // R-BR-13
+    @Test func testCancelNotificationThroughTheBridgeWithdrawsTheApproval() {   // R-BR-13
         writeConfig(#"{ "roles": [], "approvalTimeoutSeconds": 0 }"#)    // 待ち続ける
         let monitor = FakeNetworkMonitor()
         monitor.responder = { _ in nil }
@@ -284,27 +285,27 @@ final class McpBridgeTests: SbxTestCase {
 
     // --- アプリの見張り
 
-    func testNoNotificationWhenTheAppWasAlreadyRunning() {               // R-BR-9
+    @Test func testNoNotificationWhenTheAppWasAlreadyRunning() {               // R-BR-9
         startApp()
         bridge.startWatching()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        pause(0.6)
         XCTAssertEqual(output.all.filter { $0.contains("list_changed") }.count, 0)
     }
 
-    func testListChangedIsSentWhenTheAppComesBack() {                    // R-BR-10
+    @Test func testListChangedIsSentWhenTheAppComesBack() {                    // R-BR-10
         bridge.startWatching()                                           // アプリは、まだ動いていない
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         startApp()
         XCTAssertTrue(waitUntil(timeout: 5) { self.output.objects.contains { $0["method"] as? String == "notifications/tools/list_changed" } })
         XCTAssertEqual(output.all.filter { $0.contains("list_changed") }.count, 1)
     }
 
-    func testListChangedIsSentWhenTheAppRestartsWithoutTheBridgeRestarting() {   // R-BR-11
+    @Test func testListChangedIsSentWhenTheAppRestartsWithoutTheBridgeRestarting() {   // R-BR-11
         startApp()
         bridge.startWatching()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         server?.stop()                                                   // アプリの終了
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         // 止まっている間の呼び出しは、代わりの返事になる
         bridge.process(["jsonrpc": "2.0", "id": 1, "method": "ping"])
         XCTAssertEqual(output.objects.filter { $0["id"] as? Int == 1 }.count, 1)
@@ -316,21 +317,21 @@ final class McpBridgeTests: SbxTestCase {
         XCTAssertNotNil(output.objects.first { $0["id"] as? Int == 2 }?["result"])
     }
 
-    func testStopWatchingEndsTheWatcher() {                              // R-BR-12
+    @Test func testStopWatchingEndsTheWatcher() {                              // R-BR-12
         startApp()
         bridge.startWatching()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pause(0.3)
         bridge.stopWatching()
         server?.stop()
         startApp()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        pause(0.8)
         XCTAssertEqual(output.all.filter { $0.contains("list_changed") }.count, 0)   // 止めたあとは、通知しない
     }
 }
 
 // 要件 R-ONE-*: アプリの二重起動の防止
 final class SingleInstanceTests: SbxTestCase {
-    func testOnlyOneInstanceCanHoldTheLock() {                           // R-ONE-1
+    @Test func testOnlyOneInstanceCanHoldTheLock() {                           // R-ONE-1
         let first = SingleInstance.acquire(in: tempDir)
         XCTAssertNotNil(first)
         XCTAssertNil(SingleInstance.acquire(in: tempDir))
@@ -340,14 +341,14 @@ final class SingleInstanceTests: SbxTestCase {
         third?.release()
     }
 
-    func testLockIsReleasedWhenTheHolderGoesAway() {                     // R-ONE-2
+    @Test func testLockIsReleasedWhenTheHolderGoesAway() {                     // R-ONE-2
         var holder: SingleInstance? = SingleInstance.acquire(in: tempDir)
         XCTAssertNotNil(holder)
         holder = nil
         XCTAssertNotNil(SingleInstance.acquire(in: tempDir))
     }
 
-    func testDifferentDirectoriesAreIndependent() {                      // R-ONE-3
+    @Test func testDifferentDirectoriesAreIndependent() {                      // R-ONE-3
         let other = tempDir.appendingPathComponent("other")
         let a = SingleInstance.acquire(in: tempDir)
         let b = SingleInstance.acquire(in: other)
@@ -356,19 +357,20 @@ final class SingleInstanceTests: SbxTestCase {
         a?.release(); b?.release()
     }
 
-    func testDirectoryIsCreatedWhenMissing() {                           // R-ONE-4
+    @Test func testDirectoryIsCreatedWhenMissing() {                           // R-ONE-4
         let nested = tempDir.appendingPathComponent("a/b/c")
         XCTAssertNotNil(SingleInstance.acquire(in: nested))
     }
 
-    func testSeparateProcessCannotTakeTheLock() throws {                 // R-ONE-5
+    @Test func testSeparateProcessCannotTakeTheLock() throws {                 // R-ONE-5
         let holder = SingleInstance.acquire(in: tempDir)
         defer { holder?.release() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/flock")
         process.arguments = ["-n", tempDir.appendingPathComponent("app.lock").path, "-c", "true"]
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/flock") else { throw XCTSkip("flock コマンドが無い") }
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/flock") else { return }   // flock コマンドが無い環境（Mac など）では、この確認は、行わない
         try process.run(); process.waitUntilExit()
         XCTAssertNotEqual(process.terminationStatus, 0, "別のプロセスが、ロックを取れてしまった")
     }
+}
 }

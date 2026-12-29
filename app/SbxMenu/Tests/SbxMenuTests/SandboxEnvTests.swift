@@ -1,10 +1,13 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
+
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
 
 // 要件 R-ENV-*: サンドボックスの中の AWS のプロファイル（credential_process）の書き込みと削除。
 // サンドボックスの中で動くスクリプトを、ここでは、手元の bash で、一時フォルダを HOME にして、実際に動かす
@@ -18,8 +21,8 @@ final class SandboxEnvTests: SbxTestCase {
     var configURL: URL { home.appendingPathComponent(".aws/config") }
     func jsonURL(_ profile: String) -> URL { home.appendingPathComponent(".aws/sbxmenu/\(profile).json") }
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     }
 
@@ -49,7 +52,7 @@ final class SandboxEnvTests: SbxTestCase {
 
     // --- プロファイル名
 
-    func testProfileNameValidation() {                                  // R-ENV-1
+    @Test func testProfileNameValidation() {                                  // R-ENV-1
         for name in ["dev", "default", "a-b_c", String(repeating: "x", count: 32)] {
             XCTAssertTrue(SandboxEnv.isValidProfileName(name), name)
         }
@@ -60,7 +63,7 @@ final class SandboxEnvTests: SbxTestCase {
 
     // --- 鍵の JSON
 
-    func testCredentialJSONHasAwsCredentialProcessShape() throws {      // R-ENV-2
+    @Test func testCredentialJSONHasAwsCredentialProcessShape() throws {      // R-ENV-2
         let json = try JSONSerialization.jsonObject(with: Data(SandboxEnv.credentialJSON(credentials).utf8)) as? [String: Any]
         XCTAssertEqual(json?["Version"] as? Int, 1)
         XCTAssertEqual(json?["AccessKeyId"] as? String, "TESTACCESSKEYID00000")
@@ -71,7 +74,7 @@ final class SandboxEnvTests: SbxTestCase {
 
     // --- 書き込み
 
-    func testWriteCreatesJsonAndConfigBlock() {                         // R-ENV-3
+    @Test func testWriteCreatesJsonAndConfigBlock() {                         // R-ENV-3
         let result = write("dev", region: "ap-northeast-1", json: "{\"x\":1}")
         XCTAssertEqual(result.status, 0, result.error)
         XCTAssertEqual(try? String(contentsOf: jsonURL("dev"), encoding: .utf8), "{\"x\":1}")
@@ -83,18 +86,18 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertTrue(text.contains("# <<< sbxmenu profile dev <<<"))
     }
 
-    func testWriteWithoutRegionWritesNoRegionLine() {                   // R-ENV-4
+    @Test func testWriteWithoutRegionWritesNoRegionLine() {                   // R-ENV-4
         _ = write("dev")
         XCTAssertFalse(config().contains("region"))
     }
 
-    func testDefaultProfileUsesDefaultHeader() {                        // R-ENV-5
+    @Test func testDefaultProfileUsesDefaultHeader() {                        // R-ENV-5
         _ = write("default")
         XCTAssertTrue(config().contains("[default]"))
         XCTAssertFalse(config().contains("[profile default]"))
     }
 
-    func testJsonIsOwnerOnlyAndDirectoryIs700() throws {                // R-ENV-6
+    @Test func testJsonIsOwnerOnlyAndDirectoryIs700() throws {                // R-ENV-6
         _ = write("dev")
         let jsonMode = (try FileManager.default.attributesOfItem(atPath: jsonURL("dev").path)[.posixPermissions] as? NSNumber)?.intValue
         XCTAssertEqual(jsonMode, 0o600)
@@ -102,7 +105,7 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertEqual(dirMode, 0o700)
     }
 
-    func testOtherSettingsInConfigAreKept() throws {                    // R-ENV-7
+    @Test func testOtherSettingsInConfigAreKept() throws {                    // R-ENV-7
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".aws"), withIntermediateDirectories: true)
         try "[profile mine]\nregion = us-east-1\n".write(to: configURL, atomically: true, encoding: .utf8)
         _ = write("dev")
@@ -110,7 +113,7 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertTrue(config().contains("[profile dev]"))
     }
 
-    func testRewritingReplacesOnlyOwnBlock() {                          // R-ENV-8
+    @Test func testRewritingReplacesOnlyOwnBlock() {                          // R-ENV-8
         _ = write("dev", region: "us-east-1")
         _ = write("dev", region: "ap-northeast-1")
         let text = config()
@@ -119,7 +122,7 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertFalse(text.contains("us-east-1"))
     }
 
-    func testSeveralProfilesCoexist() {                                 // R-ENV-9
+    @Test func testSeveralProfilesCoexist() {                                 // R-ENV-9
         _ = write("a"); _ = write("b")
         XCTAssertTrue(config().contains("[profile a]"))
         XCTAssertTrue(config().contains("[profile b]"))
@@ -127,7 +130,7 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: jsonURL("b").path))
     }
 
-    func testForeignProfileWithSameNameIsNotOverwritten() throws {      // R-ENV-10
+    @Test func testForeignProfileWithSameNameIsNotOverwritten() throws {      // R-ENV-10
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".aws"), withIntermediateDirectories: true)
         let original = "[profile dev]\naws_access_key_id = THEIRS\n"
         try original.write(to: configURL, atomically: true, encoding: .utf8)
@@ -138,13 +141,13 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: jsonURL("dev").path))
     }
 
-    func testWriteProfileRejectsInvalidNameWithoutRunningAnything() {   // R-ENV-11
+    @Test func testWriteProfileRejectsInvalidNameWithoutRunningAnything() {   // R-ENV-11
         XCTAssertThrowsError(try SandboxEnv.writeProfile(sandbox: "sb", profile: "a b", credentials: credentials, region: nil))
         XCTAssertThrowsError(try SandboxEnv.writeProfile(sandbox: "sb", profile: "x\n", credentials: credentials, region: nil))
         XCTAssertEqual(shell.allCommands.count, 0)
     }
 
-    func testWriteProfileSendsKeyViaStdinNotCommandLine() throws {      // R-ENV-12
+    @Test func testWriteProfileSendsKeyViaStdinNotCommandLine() throws {      // R-ENV-12
         try SandboxEnv.writeProfile(sandbox: "box", profile: "dev", credentials: credentials, region: nil)
         let call = shell.allCommands.first ?? ""
         XCTAssertTrue(call.hasPrefix("sbx exec -i 'box' bash -c"))
@@ -152,7 +155,7 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertFalse(call.contains("TESTACCESSKEYID00000"))
     }
 
-    func testWriteProfileReportsFailure() {                             // R-ENV-13
+    @Test func testWriteProfileReportsFailure() {                             // R-ENV-13
         shell.on("sbx exec", status: 1, error: "no such sandbox")
         XCTAssertThrowsError(try SandboxEnv.writeProfile(sandbox: "box", profile: "dev", credentials: credentials, region: nil)) {
             XCTAssertTrue("\($0)".contains("no such sandbox") || ($0 as? AppError)?.message.contains("no such sandbox") == true)
@@ -161,7 +164,7 @@ final class SandboxEnvTests: SbxTestCase {
 
     // --- 削除
 
-    func testRemoveDeletesJsonAndOwnBlockOnly() throws {                // R-ENV-14
+    @Test func testRemoveDeletesJsonAndOwnBlockOnly() throws {                // R-ENV-14
         _ = write("dev"); _ = write("keep")
         let result = run(SandboxEnv.removeScript(profile: "dev"))
         XCTAssertEqual(result.status, 0, result.error)
@@ -171,11 +174,11 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertTrue(config().contains("[profile keep]"))
     }
 
-    func testRemoveWorksWhenNothingExists() {                           // R-ENV-15
+    @Test func testRemoveWorksWhenNothingExists() {                           // R-ENV-15
         XCTAssertEqual(run(SandboxEnv.removeScript(profile: "dev")).status, 0)
     }
 
-    func testRemoveKeepsUserContentAroundTheBlock() throws {            // R-ENV-16
+    @Test func testRemoveKeepsUserContentAroundTheBlock() throws {            // R-ENV-16
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".aws"), withIntermediateDirectories: true)
         try "[profile before]\nregion = a\n".write(to: configURL, atomically: true, encoding: .utf8)
         _ = write("dev")
@@ -187,7 +190,7 @@ final class SandboxEnvTests: SbxTestCase {
     }
 
     // 指摘（軽微）: 終わりの目印が、なくなっていても、以降の、ユーザーの設定を、消さない
-    func testRemoveDoesNotEatTheRestOfTheFileWhenEndMarkerIsMissing() throws {   // R-ENV-17
+    @Test func testRemoveDoesNotEatTheRestOfTheFileWhenEndMarkerIsMissing() throws {   // R-ENV-17
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".aws"), withIntermediateDirectories: true)
         let broken = """
         [profile before]
@@ -204,22 +207,23 @@ final class SandboxEnvTests: SbxTestCase {
         XCTAssertTrue(config().contains("[profile before]"))
     }
 
-    func testWriteDoesNotEatTheRestOfTheFileWhenEndMarkerIsMissing() throws {    // R-ENV-18
+    @Test func testWriteDoesNotEatTheRestOfTheFileWhenEndMarkerIsMissing() throws {    // R-ENV-18
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".aws"), withIntermediateDirectories: true)
         try "# >>> sbxmenu profile dev >>>\n[profile dev]\n[profile after]\nregion = b\n".write(to: configURL, atomically: true, encoding: .utf8)
         _ = write("dev")
         XCTAssertTrue(config().contains("[profile after]"))
     }
 
-    func testRemoveProfileIgnoresInvalidNameAndUsesNonInteractiveExec() throws {   // R-ENV-19
+    @Test func testRemoveProfileIgnoresInvalidNameAndUsesNonInteractiveExec() throws {   // R-ENV-19
         try SandboxEnv.removeProfile(sandbox: "sb", profile: "bad name")
         XCTAssertEqual(shell.allCommands.count, 0)
         try SandboxEnv.removeProfile(sandbox: "box", profile: "dev")
         XCTAssertTrue(shell.allCommands.first?.hasPrefix("sbx exec 'box' bash -c") == true)
     }
 
-    func testRemoveProfileReportsFailure() {                            // R-ENV-20
+    @Test func testRemoveProfileReportsFailure() {                            // R-ENV-20
         shell.on("sbx exec", status: 1, error: "nope")
         XCTAssertThrowsError(try SandboxEnv.removeProfile(sandbox: "box", profile: "dev"))
     }
+}
 }

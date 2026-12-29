@@ -1,10 +1,13 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
+
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
 
 // MCP のテスト用の部品
 
@@ -71,8 +74,8 @@ class McpTestCase: SbxTestCase {
 }
 
 // 要件 R-WIN-*: 通信の承認ウィンドウの本文（画面の見切れを、起こさない）
-final class NetworkApprovalTextTests: XCTestCase {
-    func testAllTargetsAndWarningsAreIncludedEvenAtTheMaximum() {        // R-WIN-1（指摘 2）
+final class NetworkApprovalTextTests: SbxBase {
+    @Test func testAllTargetsAndWarningsAreIncludedEvenAtTheMaximum() {        // R-WIN-1（指摘 2）
         let targets = (1...10).map { NetworkTarget(host: "**.site\($0).example.com:443", method: "GET", path: "/p\($0)/**") }
         let text = NetworkApprovalText.message(for: NetworkRequest(id: "r", sandbox: "box", targets: targets))
         for number in 1...10 {
@@ -81,7 +84,7 @@ final class NetworkApprovalTextTests: XCTestCase {
         XCTAssertEqual(text.components(separatedBy: "⚠").count - 1, 10)   // 警告も、10 件
     }
 
-    func testCountAndSandboxAreShown() {                                 // R-WIN-2
+    @Test func testCountAndSandboxAreShown() {                                 // R-WIN-2
         let request = NetworkRequest(id: "r", sandbox: "my-box", targets: [
             NetworkTarget(host: "a.com:443", method: nil, path: nil), NetworkTarget(host: "b.com:443", method: nil, path: nil),
         ])
@@ -90,7 +93,7 @@ final class NetworkApprovalTextTests: XCTestCase {
         XCTAssertTrue(text.contains("2 件"))
     }
 
-    func testPlainHostsHaveNoWarning() {                                 // R-WIN-3
+    @Test func testPlainHostsHaveNoWarning() {                                 // R-WIN-3
         let text = NetworkApprovalText.message(for: NetworkRequest(id: "r", sandbox: "b", targets: [NetworkTarget(host: "a.com:443", method: nil, path: nil)]))
         XCTAssertFalse(text.contains("⚠"))
     }
@@ -98,7 +101,7 @@ final class NetworkApprovalTextTests: XCTestCase {
 
 // 要件 R-MCP-*: MCP のプロトコル（initialize、ping、tools/list、tools/call）
 final class McpProtocolTests: McpTestCase {
-    func testInitializeEchoesProtocolVersionAndAdvertisesTools() {      // R-MCP-1
+    @Test func testInitializeEchoesProtocolVersionAndAdvertisesTools() {      // R-MCP-1
         let reply = rpc("initialize", params: ["protocolVersion": "2025-06-18"])
         let result = reply?["result"] as? [String: Any]
         XCTAssertEqual(result?["protocolVersion"] as? String, "2025-06-18")
@@ -109,12 +112,12 @@ final class McpProtocolTests: McpTestCase {
         XCTAssertEqual(reply?["id"] as? Int, 1)
     }
 
-    func testInitializeUsesDefaultVersionWhenMissing() {                // R-MCP-2
+    @Test func testInitializeUsesDefaultVersionWhenMissing() {                // R-MCP-2
         let result = rpc("initialize")?["result"] as? [String: Any]
         XCTAssertEqual(result?["protocolVersion"] as? String, "2024-11-05")
     }
 
-    func testInstructionsMentionSandboxAndAllSections() {               // R-MCP-3
+    @Test func testInstructionsMentionSandboxAndAllSections() {               // R-MCP-3
         let result = rpc("initialize", sandbox: "my-box")?["result"] as? [String: Any]
         let text = result?["instructions"] as? String ?? ""
         XCTAssertTrue(text.contains("my-box"))
@@ -126,19 +129,19 @@ final class McpProtocolTests: McpTestCase {
         }
     }
 
-    func testInstructionsFitWithinClaudeCodeLimit() {                   // R-MCP-4（4,096 文字を超えると、切られる）
+    @Test func testInstructionsFitWithinClaudeCodeLimit() {                   // R-MCP-4（4,096 文字を超えると、切られる）
         let text = (rpc("initialize")?["result"] as? [String: Any])?["instructions"] as? String ?? ""
         XCTAssertLessThanOrEqual(text.count, 4096)
     }
 
-    func testPingReturnsEmptyResult() {                                 // R-MCP-5
+    @Test func testPingReturnsEmptyResult() {                                 // R-MCP-5
         let reply = rpc("ping", id: "abc")
         XCTAssertEqual(reply?["id"] as? String, "abc")
         XCTAssertNotNil(reply?["result"])
         XCTAssertNil(reply?["error"])
     }
 
-    func testToolsListHasExactlyFourTools() {                           // R-MCP-6
+    @Test func testToolsListHasExactlyFourTools() {                           // R-MCP-6
         writeConfig(SbxTestCase.sampleConfig)
         let tools = ((rpc("tools/list")?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }), [
@@ -148,7 +151,7 @@ final class McpProtocolTests: McpTestCase {
         XCTAssertEqual(tools.count, 4)
     }
 
-    func testNoToolTakesASandboxArgument() {                            // R-MCP-7（別のサンドボックスを指定できない）
+    @Test func testNoToolTakesASandboxArgument() {                            // R-MCP-7（別のサンドボックスを指定できない）
         writeConfig(SbxTestCase.sampleConfig)
         let tools = ((rpc("tools/list")?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
         for tool in tools {
@@ -158,7 +161,7 @@ final class McpProtocolTests: McpTestCase {
         }
     }
 
-    func testAwsToolSchema() {                                          // R-MCP-8
+    @Test func testAwsToolSchema() {                                          // R-MCP-8
         writeConfig(SbxTestCase.sampleConfig)
         let tools = ((rpc("tools/list")?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
         let aws = tools.first { $0["name"] as? String == McpHandler.awsTool }
@@ -170,7 +173,7 @@ final class McpProtocolTests: McpTestCase {
         XCTAssertEqual((props?["minutes"] as? [String: Any])?["minimum"] as? Int, 1)
     }
 
-    func testNetworkToolSchema() {                                      // R-MCP-9
+    @Test func testNetworkToolSchema() {                                      // R-MCP-9
         writeConfig(SbxTestCase.sampleConfig)
         let tools = ((rpc("tools/list")?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
         let net = tools.first { $0["name"] as? String == McpHandler.networkTool }
@@ -180,7 +183,7 @@ final class McpProtocolTests: McpTestCase {
     }
 
     // 指摘（軽微）: 設定を読めないとき、role の enum が空（[]）になると、どのロールも、選べなくなる
-    func testAwsToolDoesNotAdvertiseEmptyRoleEnumWhenConfigIsMissing() {   // R-MCP-10
+    @Test func testAwsToolDoesNotAdvertiseEmptyRoleEnumWhenConfigIsMissing() {   // R-MCP-10
         let tools = ((rpc("tools/list")?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
         let aws = tools.first { $0["name"] as? String == McpHandler.awsTool }
         let props = (aws?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
@@ -188,27 +191,28 @@ final class McpProtocolTests: McpTestCase {
         XCTAssertTrue(roleEnum == nil || !(roleEnum!.isEmpty), "role の enum が、空")
     }
 
-    func testUnknownToolIsAnError() {                                   // R-MCP-11
+    @Test func testUnknownToolIsAnError() {                                   // R-MCP-11
         let reply = rpc("tools/call", params: ["name": "nope", "arguments": [String: Any]()])
         XCTAssertEqual((reply?["error"] as? [String: Any])?["code"] as? Int, -32602)
     }
 
-    func testUnknownMethodWithIdIsAnError() {                           // R-MCP-12
+    @Test func testUnknownMethodWithIdIsAnError() {                           // R-MCP-12
         let reply = rpc("resources/list")
         XCTAssertEqual((reply?["error"] as? [String: Any])?["code"] as? Int, -32601)
     }
 
-    func testNotificationsGetNoReply() {                                // R-MCP-13
+    @Test func testNotificationsGetNoReply() {                                // R-MCP-13
         XCTAssertNil(rpc("notifications/initialized", id: nil))
         XCTAssertNil(rpc("something/else", id: nil))
     }
 
-    func testMessageWithoutMethodIsIgnored() {                          // R-MCP-14
+    @Test func testMessageWithoutMethodIsIgnored() {                          // R-MCP-14
         XCTAssertNil(call(["jsonrpc": "2.0", "id": 5, "result": [String: Any]()]))
     }
 
-    func testReplyIdIsTheRequestId() {                                  // R-MCP-15
+    @Test func testReplyIdIsTheRequestId() {                                  // R-MCP-15
         XCTAssertEqual(rpc("ping", id: 42)?["id"] as? Int, 42)
         XCTAssertEqual(rpc("ping", id: "x-1")?["id"] as? String, "x-1")
     }
+}
 }

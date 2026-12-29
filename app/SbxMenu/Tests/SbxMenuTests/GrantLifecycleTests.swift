@@ -1,19 +1,22 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
 
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
+
 // 要件 R-LIFE-*: AWS の付与の、開始、更新、停止、記録、片づけ
 final class GrantLifecycleTests: GrantTestCase {
     var manager: GrantManager!
-    override func setUp() { super.setUp(); manager = GrantManager() }
+    override init() { super.init(); manager = GrantManager() }
 
     // --- 付与
 
-    func testGrantWritesProfileKeepsRecordAndSchedulesRenewal() {        // R-LIFE-1
+    @Test func testGrantWritesProfileKeepsRecordAndSchedulesRenewal() {        // R-LIFE-1
         let outcome = doGrant(manager)
         XCTAssertNotNil(outcome)
         XCTAssertNil(outcome!)                                           // エラーなし
@@ -23,7 +26,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertFalse(writes()[0].command.contains("SECRET-KEY-A"))        // コマンドの引数には、出ない
     }
 
-    func testRecordFileNeverContainsKeyValues() {                        // R-LIFE-2
+    @Test func testRecordFileNeverContainsKeyValues() {                        // R-LIFE-2
         _ = doGrant(manager)
         let text = (try? String(contentsOf: tempDir.appendingPathComponent("aws-grants.json"), encoding: .utf8)) ?? ""
         XCTAssertFalse(text.isEmpty)
@@ -31,13 +34,13 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(storedRecords().first?.profile, "dev")
     }
 
-    func testGrantUntilMatchesRequestedMinutes() {                       // R-LIFE-3
+    @Test func testGrantUntilMatchesRequestedMinutes() {                       // R-LIFE-3
         _ = doGrant(manager, minutes: 45)
         let until = manager.grants(for: "sb1").first?.grantUntil.timeIntervalSinceNow ?? 0
         XCTAssertEqual(until, 45 * 60, accuracy: 5)
     }
 
-    func testAssumeRoleFailureLeavesNoRecordAndNoWrite() {               // R-LIFE-4
+    @Test func testAssumeRoleFailureLeavesNoRecordAndNoWrite() {               // R-LIFE-4
         assumeFails = true
         let outcome = doGrant(manager)
         XCTAssertNotNil(outcome ?? nil)
@@ -46,18 +49,18 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(storedRecords().count, 0)
     }
 
-    func testWriteFailureLeavesNoRecord() {                              // R-LIFE-5
+    @Test func testWriteFailureLeavesNoRecord() {                              // R-LIFE-5
         writeFails = true
         XCTAssertNotNil(doGrant(manager) ?? nil)
         XCTAssertEqual(manager.grants(for: "sb1").count, 0)
     }
 
-    func testSeveralProfilesInOneSandbox() {                             // R-LIFE-6
+    @Test func testSeveralProfilesInOneSandbox() {                             // R-LIFE-6
         _ = doGrant(manager, "sb1", "b-prof"); _ = doGrant(manager, "sb1", "a-prof", roleB)
         XCTAssertEqual(manager.grants(for: "sb1").map { $0.profile }, ["a-prof", "b-prof"])
     }
 
-    func testSameProfileWithAnotherRoleReplacesTheRole() {               // R-LIFE-7
+    @Test func testSameProfileWithAnotherRoleReplacesTheRole() {               // R-LIFE-7
         _ = doGrant(manager, "sb1", "dev", roleA)
         _ = doGrant(manager, "sb1", "dev", roleB)
         XCTAssertEqual(manager.grants(for: "sb1").count, 1)
@@ -65,7 +68,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertTrue(writes().last?.input?.contains("KEY-B") == true)
     }
 
-    func testGrantsOfOtherSandboxesAreNotMixed() {                       // R-LIFE-8
+    @Test func testGrantsOfOtherSandboxesAreNotMixed() {                       // R-LIFE-8
         sandboxStates["sb2"] = "running"
         _ = doGrant(manager, "sb1", "dev"); _ = doGrant(manager, "sb2", "dev")
         XCTAssertEqual(manager.grants(for: "sb1").count, 1)
@@ -74,7 +77,7 @@ final class GrantLifecycleTests: GrantTestCase {
     }
 
     // 画面から付与するときも、止まっているサンドボックスを、起動しない（sbx exec は、起動してしまう）
-    func testGrantToAStoppedSandboxIsRefusedWithoutTouchingIt() {         // R-LIFE-35
+    @Test func testGrantToAStoppedSandboxIsRefusedWithoutTouchingIt() {         // R-LIFE-35
         sandboxStates["sb1"] = "stopped"
         let outcome = doGrant(manager)
         XCTAssertNotNil(outcome ?? nil)
@@ -85,14 +88,14 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(manager.grants(for: "sb1").count, 0)
     }
 
-    func testGrantToAMissingSandboxIsRefused() {                         // R-LIFE-36
+    @Test func testGrantToAMissingSandboxIsRefused() {                         // R-LIFE-36
         sandboxStates = [:]
         let outcome = doGrant(manager)
         XCTAssertTrue("\((outcome ?? nil) as Any)".contains("存在しません"))
         XCTAssertEqual(assumeCalls().count, 0)
     }
 
-    func testGrantIsRefusedWhenTheSandboxStateCannotBeRead() {           // R-LIFE-37
+    @Test func testGrantIsRefusedWhenTheSandboxStateCannotBeRead() {           // R-LIFE-37
         lsFails = true
         let outcome = doGrant(manager)
         XCTAssertNotNil(outcome ?? nil)
@@ -102,7 +105,7 @@ final class GrantLifecycleTests: GrantTestCase {
 
     // --- 停止
 
-    func testStopOfRunningSandboxRemovesTheProfileAndTheRecord() {       // R-LIFE-9
+    @Test func testStopOfRunningSandboxRemovesTheProfileAndTheRecord() {       // R-LIFE-9
         _ = doGrant(manager)
         var done = false
         manager.stop(sandbox: "sb1", profile: "dev") { error in XCTAssertNil(error); done = true }
@@ -112,7 +115,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(storedRecords().count, 0)
     }
 
-    func testStopOfStoppedSandboxDoesNotStartItAndKeepsACleanupRecord() {   // R-LIFE-10
+    @Test func testStopOfStoppedSandboxDoesNotStartItAndKeepsACleanupRecord() {   // R-LIFE-10
         _ = doGrant(manager)
         sandboxStates["sb1"] = "stopped"
         var done = false
@@ -123,7 +126,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(storedRecords().count, 1)                         // 記録は、残る
     }
 
-    func testStopOfMissingSandboxJustDropsTheRecord() {                  // R-LIFE-11
+    @Test func testStopOfMissingSandboxJustDropsTheRecord() {                  // R-LIFE-11
         _ = doGrant(manager)
         sandboxStates = [:]
         var done = false
@@ -133,7 +136,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(manager.pendingCleanup.count, 0)
     }
 
-    func testStopFailureKeepsACleanupRecordAndReportsTheError() {        // R-LIFE-12
+    @Test func testStopFailureKeepsACleanupRecordAndReportsTheError() {        // R-LIFE-12
         _ = doGrant(manager)
         shell.rules.insert(FakeShell.Rule(contains: "rm -f", result: CommandResult(status: 1, output: "", error: "exec died")), at: 0)
         var result: Error??
@@ -144,7 +147,7 @@ final class GrantLifecycleTests: GrantTestCase {
     }
 
     // 指摘 7: sbx ls が、一時的に読めないだけで、鍵の更新が、止まったままにならない
-    func testStopWithUnreadableSandboxListKeepsACleanupRecord() {        // R-LIFE-13
+    @Test func testStopWithUnreadableSandboxListKeepsACleanupRecord() {        // R-LIFE-13
         _ = doGrant(manager)
         lsFails = true
         var done = false
@@ -156,7 +159,7 @@ final class GrantLifecycleTests: GrantTestCase {
 
     // --- 片づけ待ち
 
-    func testPendingCleanupRunsWhenTheSandboxBecomesActive() {           // R-LIFE-14
+    @Test func testPendingCleanupRunsWhenTheSandboxBecomesActive() {           // R-LIFE-14
         _ = doGrant(manager)
         sandboxStates["sb1"] = "stopped"
         var stopped = false
@@ -169,50 +172,50 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(storedRecords().count, 0)
     }
 
-    func testPendingCleanupOfOtherSandboxesIsNotTouched() {              // R-LIFE-15
+    @Test func testPendingCleanupOfOtherSandboxesIsNotTouched() {              // R-LIFE-15
         persist([grant("sb1", "dev", until: -100, key: -100)])
         let m = GrantManager(); m.start()
         XCTAssertTrue(waitUntil { m.pendingCleanup.count == 1 })
         m.sandboxBecameActive("sb2")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        pause(0.2)
         XCTAssertEqual(removals().count, 0)
         XCTAssertEqual(m.pendingCleanup.count, 1)
     }
 
-    func testCleanupSkipsAProfileThatHasBeenGrantedAgain() {              // R-LIFE-16
+    @Test func testCleanupSkipsAProfileThatHasBeenGrantedAgain() {              // R-LIFE-16
         persist([grant("sb1", "dev", until: -100, key: -100)])
         let m = GrantManager(); m.start()
         XCTAssertTrue(waitUntil { m.pendingCleanup.count == 1 })
         _ = doGrant(m, "sb1", "dev")                                     // 新しい付与（同じプロファイル名）
         XCTAssertEqual(m.pendingCleanup.count, 0)                        // 付与で、古い片づけ待ちは、置き換わる
         m.sandboxBecameActive("sb1")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        pause(0.2)
         XCTAssertEqual(removals().count, 0)                              // 新しいプロファイルは、消さない
     }
 
-    func testCleanupFailureKeepsTheRecordForNextTime() {                 // R-LIFE-17
+    @Test func testCleanupFailureKeepsTheRecordForNextTime() {                 // R-LIFE-17
         persist([grant("sb1", "dev", until: -100, key: -100)])
         let m = GrantManager(); m.start()
         XCTAssertTrue(waitUntil { m.pendingCleanup.count == 1 })
         shell.rules.insert(FakeShell.Rule(contains: "rm -f", result: CommandResult(status: 1, output: "", error: "x")), at: 0)
         m.sandboxBecameActive("sb1")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pause(0.5)
         XCTAssertEqual(m.pendingCleanup.count, 1)
     }
 
     // --- 起動時の記録の読み込み
 
-    func testStartResumesValidGrantsAndQueuesExpiredOnesWithoutTouchingSandboxes() {   // R-LIFE-18
+    @Test func testStartResumesValidGrantsAndQueuesExpiredOnesWithoutTouchingSandboxes() {   // R-LIFE-18
         persist([grant("sb1", "live", until: 3600, key: 3000), grant("sb1", "old", until: -60, key: -60)])
         let m = GrantManager(); m.start()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pause(0.3)
         XCTAssertEqual(m.grants(for: "sb1").map { $0.profile }, ["live"])
         XCTAssertEqual(m.pendingCleanup.map { $0.profile }, ["old"])
         XCTAssertEqual(shell.commands(containing: "sbx exec").count, 0)   // 起動しただけでは、サンドボックスに触れない
         XCTAssertEqual(assumeCalls().count, 0)
     }
 
-    func testStartDropsRecordsOfSandboxesThatNoLongerExist() {           // R-LIFE-19
+    @Test func testStartDropsRecordsOfSandboxesThatNoLongerExist() {           // R-LIFE-19
         persist([grant("gone", "dev", until: 3600), grant("sb1", "dev", until: 3600), grant("gone", "old", until: -10)])
         let m = GrantManager(); m.start()
         XCTAssertTrue(waitUntil { m.grants(for: "gone").isEmpty && m.pendingCleanup.isEmpty })
@@ -220,21 +223,21 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(storedRecords().map { $0.sandbox }, ["sb1"])
     }
 
-    func testStartKeepsRecordsWhenTheSandboxListCannotBeRead() {         // R-LIFE-20
+    @Test func testStartKeepsRecordsWhenTheSandboxListCannotBeRead() {         // R-LIFE-20
         lsFails = true
         persist([grant("gone", "dev", until: 3600)])
         let m = GrantManager(); m.start()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         XCTAssertEqual(m.grants(for: "gone").count, 1)
     }
 
-    func testBrokenRecordFileIsIgnored() throws {                        // R-LIFE-21
+    @Test func testBrokenRecordFileIsIgnored() throws {                        // R-LIFE-21
         try "{ broken".write(to: tempDir.appendingPathComponent("aws-grants.json"), atomically: true, encoding: .utf8)
         let m = GrantManager(); m.start()
         XCTAssertEqual(m.grants(for: "sb1").count, 0)
     }
 
-    func testBrokenRecordFileIsKeptAsideNotOverwritten() throws {        // R-LIFE-34
+    @Test func testBrokenRecordFileIsKeptAsideNotOverwritten() throws {        // R-LIFE-34
         let url = tempDir.appendingPathComponent("aws-grants.json")
         try "{ broken".write(to: url, atomically: true, encoding: .utf8)
         let m = GrantManager(); m.start()
@@ -247,7 +250,7 @@ final class GrantLifecycleTests: GrantTestCase {
 
     // --- 付与の終わり
 
-    func testGrantEndsAtItsTimeWithoutPolling() {                        // R-LIFE-22
+    @Test func testGrantEndsAtItsTimeWithoutPolling() {                        // R-LIFE-22
         persist([grant("sb1", "dev", until: 1.5, key: 3000)])
         let m = GrantManager(); m.start()
         XCTAssertEqual(removals().count, 0)
@@ -256,7 +259,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(removals().count, 1)
     }
 
-    func testHandleWakeEndsGrantsThatExpiredWhileAsleep() {              // R-LIFE-23
+    @Test func testHandleWakeEndsGrantsThatExpiredWhileAsleep() {              // R-LIFE-23
         persist([grant("sb1", "dev", until: 3600, key: 3000)])
         let m = GrantManager(); m.start()
         persist([])
@@ -270,7 +273,7 @@ final class GrantLifecycleTests: GrantTestCase {
 
     // --- 鍵の更新
 
-    func testKeyIsRenewedBeforeExpiry() {                                // R-LIFE-24
+    @Test func testKeyIsRenewedBeforeExpiry() {                                // R-LIFE-24
         persist([grant("sb1", "dev", until: 3600, key: 60)])             // 鍵の期限まで 60 秒。余裕（120 秒以上）より短い
         let m = GrantManager(); m.start()
         XCTAssertTrue(waitUntil { self.writes().count == 1 })
@@ -278,7 +281,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertTrue(waitUntil { (m.grants(for: "sb1").first?.keyExpiration.timeIntervalSinceNow ?? 0) > 3000 })
     }
 
-    func testRenewalMarginIsOneThirdOfKeyLifetimeBetween120And600() {    // R-LIFE-25
+    @Test func testRenewalMarginIsOneThirdOfKeyLifetimeBetween120And600() {    // R-LIFE-25
         func margin(_ seconds: Int?) -> TimeInterval {
             GrantManager.renewMargin(GrantManager.Grant(
                 sandbox: "s", profile: "p", role: RoleConfig(name: "r", arn: "a", durationSeconds: seconds),
@@ -291,15 +294,15 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(margin(nil), 600)
     }
 
-    func testKeyWithEnoughTimeLeftIsNotRenewed() {                       // R-LIFE-26
+    @Test func testKeyWithEnoughTimeLeftIsNotRenewed() {                       // R-LIFE-26
         persist([grant("sb1", "dev", until: 3600, key: 3000)])
         let m = GrantManager(); m.start()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        pause(0.4)
         XCTAssertEqual(assumeCalls().count, 0)
         XCTAssertEqual(m.grants(for: "sb1").count, 1)
     }
 
-    func testRenewalOfStoppedSandboxWaitsAndResumesWhenActive() {        // R-LIFE-27
+    @Test func testRenewalOfStoppedSandboxWaitsAndResumesWhenActive() {        // R-LIFE-27
         sandboxStates["sb1"] = "stopped"
         persist([grant("sb1", "dev", until: 3600, key: 30)])
         let m = GrantManager(); m.start()
@@ -312,7 +315,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertEqual(m.waiting.count, 0)
     }
 
-    func testRenewalOfMissingSandboxDropsTheRecord() {                   // R-LIFE-28
+    @Test func testRenewalOfMissingSandboxDropsTheRecord() {                   // R-LIFE-28
         sandboxStates = ["other": "running"]
         persist([grant("sb1", "dev", until: 3600, key: 30)])
         let m = GrantManager(); m.start()
@@ -320,7 +323,7 @@ final class GrantLifecycleTests: GrantTestCase {
         XCTAssertTrue(waitUntil { m.grants(for: "sb1").isEmpty })
     }
 
-    func testRenewalFailureReportsAnErrorAndKeepsTheGrant() {            // R-LIFE-29
+    @Test func testRenewalFailureReportsAnErrorAndKeepsTheGrant() {            // R-LIFE-29
         assumeFails = true
         persist([grant("sb1", "dev", until: 3600, key: 30)])
         let m = GrantManager()
@@ -333,16 +336,16 @@ final class GrantLifecycleTests: GrantTestCase {
     }
 
     // 指摘 7: 一覧を読めなかったとき（状態が分からない）は、止まっていると決めつけて、更新を止めない
-    func testRenewalIsNotParkedForeverWhenTheSandboxListIsTemporarilyUnreadable() {   // R-LIFE-30
+    @Test func testRenewalIsNotParkedForeverWhenTheSandboxListIsTemporarilyUnreadable() {   // R-LIFE-30
         lsFails = true
         persist([grant("sb1", "dev", until: 3600, key: 30)])
         let m = GrantManager(); m.start()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        pause(0.6)
         XCTAssertEqual(m.waiting.count, 0, "MCP の呼び出しが来るまで、更新が、止まったままになる")
     }
 
     // 指摘 5: 更新の最中に、停止されたら、古い鍵を、書き戻さない
-    func testStopDuringRenewalIsNotUndoneByTheRenewal() {                // R-LIFE-31
+    @Test func testStopDuringRenewalIsNotUndoneByTheRenewal() {                // R-LIFE-31
         assumeDelay = 0.6
         persist([grant("sb1", "dev", until: 3600, key: 30)])
         let m = GrantManager(); m.start()
@@ -350,7 +353,7 @@ final class GrantLifecycleTests: GrantTestCase {
         var stopped = false
         m.stop(sandbox: "sb1", profile: "dev") { _ in stopped = true }
         XCTAssertTrue(waitUntil { stopped })
-        RunLoop.main.run(until: Date().addingTimeInterval(1.2))          // 更新が、終わるのを、待つ
+        pause(1.2)          // 更新が、終わるのを、待つ
         let commands = shell.allCommands
         let lastRemoval = commands.lastIndex { $0.contains("rm -f") }
         let lastWrite = commands.lastIndex { $0.hasPrefix("sbx exec -i") }
@@ -361,7 +364,7 @@ final class GrantLifecycleTests: GrantTestCase {
     }
 
     // 指摘 5: 更新の最中に、ロールが変わったら、古いロールの鍵で、上書きしない
-    func testRoleChangeDuringRenewalIsNotOverwrittenByTheOldRole() {     // R-LIFE-32
+    @Test func testRoleChangeDuringRenewalIsNotOverwrittenByTheOldRole() {     // R-LIFE-32
         assumeDelay = 0.8
         delayOnlyRoleA = true                                            // 更新（ロール A）だけが、遅い
         persist([grant("sb1", "dev", roleA, until: 3600, key: 30)])
@@ -370,18 +373,19 @@ final class GrantLifecycleTests: GrantTestCase {
         var changed = false
         m.grant(sandbox: "sb1", profile: "dev", role: roleB, minutes: 60, config: (try? Config.load())!) { _ in changed = true }
         XCTAssertTrue(waitUntil(timeout: 10) { changed })
-        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        pause(1.2)
         let lastWrite = writes().last
         XCTAssertTrue(lastWrite?.input?.contains("KEY-B") == true, "最後に書かれた鍵: \(lastWrite?.input ?? "なし")")
     }
 
-    func testRenewalIsNotStartedTwiceForTheSameProfile() {               // R-LIFE-33
+    @Test func testRenewalIsNotStartedTwiceForTheSameProfile() {               // R-LIFE-33
         assumeDelay = 0.4
         persist([grant("sb1", "dev", until: 3600, key: 30)])
         let m = GrantManager(); m.start()
         m.handleWake(); m.handleWake()
         XCTAssertTrue(waitUntil { self.writes().count >= 1 })
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        pause(0.6)
         XCTAssertEqual(assumeCalls().count, 1)
     }
+}
 }

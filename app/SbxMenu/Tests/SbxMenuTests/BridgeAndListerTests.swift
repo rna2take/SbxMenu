@@ -1,16 +1,19 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
 
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
+
 // 要件 R-BRG-*: 承認の橋渡し（MCP の処理 → 承認の監視 → ユーザーの答え）
 final class ApprovalBridgeTests: SbxTestCase {
     let request = NetworkRequest(id: "r1", sandbox: "sb", targets: [NetworkTarget(host: "a.com:443", method: nil, path: nil)])
 
-    func testResponseFromTheMonitorIsReturned() {                        // R-BRG-1
+    @Test func testResponseFromTheMonitorIsReturned() {                        // R-BRG-1
         let monitor = FakeNetworkMonitor()
         ApprovalBridge.networkMonitor = monitor
         var response: AwsResponse?
@@ -26,7 +29,7 @@ final class ApprovalBridgeTests: SbxTestCase {
         XCTAssertEqual(monitor.cancelled.count, 0)
     }
 
-    func testTimeoutReturnsNilAndCancelsTheRequest() {                   // R-BRG-2
+    @Test func testTimeoutReturnsNilAndCancelsTheRequest() {                   // R-BRG-2
         let monitor = FakeNetworkMonitor()
         monitor.responder = { _ in nil }
         ApprovalBridge.networkMonitor = monitor
@@ -37,7 +40,7 @@ final class ApprovalBridgeTests: SbxTestCase {
         XCTAssertTrue(waitUntil { monitor.cancelled == ["r1"] })
     }
 
-    func testZeroOrNegativeTimeoutWaitsUntilTheAnswerArrives() {         // R-BRG-3
+    @Test func testZeroOrNegativeTimeoutWaitsUntilTheAnswerArrives() {         // R-BRG-3
         let monitor = FakeNetworkMonitor()
         var stored: ((AwsResponse) -> Void)?
         let lock = NSLock()
@@ -46,7 +49,7 @@ final class ApprovalBridgeTests: SbxTestCase {
         ApprovalBridge.networkMonitor = capturing
         var response: AwsResponse??
         DispatchQueue.global().async { response = .some(ApprovalBridge.requestNetwork(self.request, timeout: 0)) }
-        RunLoop.main.run(until: Date().addingTimeInterval(1.0))           // 1 秒たっても、返らない
+        pause(1.0)           // 1 秒たっても、返らない
         XCTAssertNil(response)
         lock.lock(); let completion = stored; lock.unlock()
         completion?(AwsResponse(allowed: false, message: "later"))
@@ -55,7 +58,7 @@ final class ApprovalBridgeTests: SbxTestCase {
         XCTAssertEqual(capturing.cancelledCount, 0)
     }
 
-    func testAwsRequestsUseTheAwsMonitor() {                             // R-BRG-4
+    @Test func testAwsRequestsUseTheAwsMonitor() {                             // R-BRG-4
         let monitor = FakeAwsMonitor()
         ApprovalBridge.awsMonitor = monitor
         var response: AwsResponse?
@@ -66,7 +69,7 @@ final class ApprovalBridgeTests: SbxTestCase {
         XCTAssertEqual(monitor.requests.first?.id, "a1")
     }
 
-    func testNoMonitorMeansNoAnswer() {                                  // R-BRG-5
+    @Test func testNoMonitorMeansNoAnswer() {                                  // R-BRG-5
         ApprovalBridge.networkMonitor = nil
         var response: AwsResponse??
         DispatchQueue.global().async { response = .some(ApprovalBridge.requestNetwork(self.request, timeout: 0.3)) }
@@ -87,20 +90,20 @@ final class CapturingMonitor: NetworkApprovalSubmitting {
 final class SandboxListerTests: SbxTestCase {
     func ls(_ json: String, status: Int32 = 0) { shell.rules.removeAll(); shell.on("sbx ls --json", status: status, output: json) }
 
-    func testStateRunningStoppedMissing() {                              // R-LS-1
+    @Test func testStateRunningStoppedMissing() {                              // R-LS-1
         ls(#"[{"name":"a","status":"running"},{"name":"b","status":"stopped"}]"#)
         XCTAssertEqual(SandboxLister.state(of: "a"), .running)
         XCTAssertEqual(SandboxLister.state(of: "b"), .notRunning)
         XCTAssertEqual(SandboxLister.state(of: "c"), .missing)
     }
 
-    func testStatusIsCaseInsensitiveAndAnythingButRunningIsNotRunning() {   // R-LS-2
+    @Test func testStatusIsCaseInsensitiveAndAnythingButRunningIsNotRunning() {   // R-LS-2
         ls(#"[{"name":"a","Status":"RUNNING"},{"name":"b","status":"creating"}]"#)
         XCTAssertEqual(SandboxLister.state(of: "a"), .running)
         XCTAssertEqual(SandboxLister.state(of: "b"), .notRunning)
     }
 
-    func testUnknownWhenStatusFieldIsMissingOrListUnreadable() {         // R-LS-3
+    @Test func testUnknownWhenStatusFieldIsMissingOrListUnreadable() {         // R-LS-3
         ls(#"[{"name":"a"}]"#)
         XCTAssertEqual(SandboxLister.state(of: "a"), .unknown)
         ls("", status: 1)
@@ -109,7 +112,7 @@ final class SandboxListerTests: SbxTestCase {
         XCTAssertEqual(SandboxLister.state(of: "a"), .unknown)
     }
 
-    func testExistingNamesIsNilUnlessReadReliably() {                    // R-LS-4
+    @Test func testExistingNamesIsNilUnlessReadReliably() {                    // R-LS-4
         ls(#"[{"name":"a","status":"running"},{"name":"b","status":"stopped"}]"#)
         XCTAssertEqual(SandboxLister.existingNames(), ["a", "b"])
         ls("", status: 1);               XCTAssertNil(SandboxLister.existingNames())
@@ -117,7 +120,7 @@ final class SandboxListerTests: SbxTestCase {
         ls(#"[{"status":"running"}]"#);  XCTAssertNil(SandboxLister.existingNames())   // 名前が読めない項目がある
     }
 
-    func testEmptyListMeansNoSandboxes() {                               // R-LS-5
+    @Test func testEmptyListMeansNoSandboxes() {                               // R-LS-5
         for text in ["", "[]", "null"] {
             ls(text)
             XCTAssertEqual(SandboxLister.existingNames(), [], text)
@@ -125,7 +128,7 @@ final class SandboxListerTests: SbxTestCase {
         }
     }
 
-    func testIsGoneOnlyWhenListIsReadableAndLacksTheName() {             // R-LS-6
+    @Test func testIsGoneOnlyWhenListIsReadableAndLacksTheName() {             // R-LS-6
         ls(#"[{"name":"a","status":"running"}]"#)
         XCTAssertFalse(SandboxLister.isGone("a"))
         XCTAssertTrue(SandboxLister.isGone("zzz"))
@@ -133,7 +136,7 @@ final class SandboxListerTests: SbxTestCase {
         XCTAssertFalse(SandboxLister.isGone("zzz"))                      // 読めないときは、消えたと決めつけない
     }
 
-    func testListReadsNameAndWorkspace() throws {                        // R-LS-7
+    @Test func testListReadsNameAndWorkspace() throws {                        // R-LS-7
         ls(#"[{"name":"a","workspace":"/w/a"},{"Name":"b","workspaces":["/w/b"]}]"#)
         let list = try SandboxLister.list()
         XCTAssertEqual(list.map { $0.name }, ["a", "b"])
@@ -141,7 +144,7 @@ final class SandboxListerTests: SbxTestCase {
     }
 
     // 画面を開くときに、sbx ls を、2 回、実行しない
-    func testSnapshotRunsSbxLsOnlyOnce() throws {                        // R-LS-10
+    @Test func testSnapshotRunsSbxLsOnlyOnce() throws {                        // R-LS-10
         ls(#"[{"name":"a","workspace":"/w/a","status":"running"},{"name":"b","status":"stopped"}]"#)
         let snapshot = try SandboxLister.snapshot()
         XCTAssertEqual(snapshot.sandboxes.map { $0.name }, ["a", "b"])
@@ -149,14 +152,14 @@ final class SandboxListerTests: SbxTestCase {
         XCTAssertEqual(shell.commands(containing: "sbx ls").count, 1)
     }
 
-    func testSnapshotExistingIsNilWhenAnItemHasNoName() throws {         // R-LS-11
+    @Test func testSnapshotExistingIsNilWhenAnItemHasNoName() throws {         // R-LS-11
         ls(#"[{"name":"a"},{"status":"x"}]"#)
         let snapshot = try SandboxLister.snapshot()
         XCTAssertEqual(snapshot.sandboxes.map { $0.name }, ["a"])        // 画面には、読めたものを出す
         XCTAssertNil(snapshot.existing)                                  // 消す判断には、使わない
     }
 
-    func testSnapshotOfEmptyOutputIsEmptyAndReliable() throws {          // R-LS-12
+    @Test func testSnapshotOfEmptyOutputIsEmptyAndReliable() throws {          // R-LS-12
         for text in ["", "[]", "null"] {
             ls(text)
             let snapshot = try SandboxLister.snapshot()
@@ -165,15 +168,16 @@ final class SandboxListerTests: SbxTestCase {
         }
     }
 
-    func testListThrowsOnFailure() {                                     // R-LS-8
+    @Test func testListThrowsOnFailure() {                                     // R-LS-8
         ls("", status: 1)
         XCTAssertThrowsError(try SandboxLister.list())
         ls("{ broken")
         XCTAssertThrowsError(try SandboxLister.list())
     }
 
-    func testListAcceptsObjectWrappingAnArray() throws {                 // R-LS-9
+    @Test func testListAcceptsObjectWrappingAnArray() throws {                 // R-LS-9
         ls(#"{"sandboxes":[{"name":"a"}]}"#)
         XCTAssertEqual(try SandboxLister.list().map { $0.name }, ["a"])
     }
+}
 }

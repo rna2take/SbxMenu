@@ -1,17 +1,20 @@
 import Foundation
-import XCTest
+import Testing
 #if canImport(SbxMenuCore)
 @testable import SbxMenuCore
 #else
 @testable import SbxMenu
 #endif
 
+// すべてのテストは、AllTests の中に入れて、1 つずつ、順番に、実行する（グローバルな状態を、差し替えるため）
+extension AllTests {
+
 // 要件 R-AWS-*: ツール sbxmenu_request_aws_credentials
 final class McpAwsToolTests: McpTestCase {
     var monitor: FakeAwsMonitor!
 
-    override func setUp() {
-        super.setUp()
+    override init() {
+        super.init()
         writeConfig(SbxTestCase.sampleConfig)
         monitor = FakeAwsMonitor()
         ApprovalBridge.awsMonitor = monitor
@@ -21,7 +24,7 @@ final class McpAwsToolTests: McpTestCase {
         tool(McpHandler.awsTool, args, sandbox: sandbox)
     }
 
-    func testProfileAndRoleAreRequired() {                              // R-AWS-1
+    @Test func testProfileAndRoleAreRequired() {                              // R-AWS-1
         XCTAssertTrue(request(["role": "readonly"])?.isError ?? false)
         XCTAssertTrue(request(["profile": "dev"])?.isError ?? false)
         XCTAssertTrue(request(["profile": "", "role": "readonly"])?.isError ?? false)
@@ -29,13 +32,13 @@ final class McpAwsToolTests: McpTestCase {
         XCTAssertEqual(monitor.requests.count, 0)                       // 承認の画面に、出ない
     }
 
-    func testProfileNameIsNeverDefaultedToDefault() {                   // R-AWS-2
+    @Test func testProfileNameIsNeverDefaultedToDefault() {                   // R-AWS-2
         let reply = request(["role": "readonly"])
         XCTAssertTrue(reply?.isError ?? false)
         XCTAssertTrue(reply?.text.contains("省略は、できません") == true)
     }
 
-    func testProfileNameValidation() {                                  // R-AWS-3
+    @Test func testProfileNameValidation() {                                  // R-AWS-3
         for name in ["dev", "dev-write", "a_b", "A1", "default", String(repeating: "a", count: 32)] {
             XCTAssertFalse(request(["profile": name, "role": "readonly"])?.isError ?? true, name)
         }
@@ -44,19 +47,19 @@ final class McpAwsToolTests: McpTestCase {
         }
     }
 
-    func testUnknownRoleIsRejectedWithTheListOfRoles() {                // R-AWS-4
+    @Test func testUnknownRoleIsRejectedWithTheListOfRoles() {                // R-AWS-4
         let reply = request(["profile": "dev", "role": "admin"])
         XCTAssertTrue(reply?.isError ?? false)
         XCTAssertTrue(reply?.text.contains("readonly") == true)
         XCTAssertEqual(monitor.requests.count, 0)
     }
 
-    func testRoleIsRejectedWhenConfigIsMissing() {                      // R-AWS-5
+    @Test func testRoleIsRejectedWhenConfigIsMissing() {                      // R-AWS-5
         try? FileManager.default.removeItem(at: Config.url)
         XCTAssertTrue(request(["profile": "dev", "role": "readonly"])?.isError ?? false)
     }
 
-    func testValidRequestReachesApprovalWithAllFields() {               // R-AWS-6
+    @Test func testValidRequestReachesApprovalWithAllFields() {               // R-AWS-6
         _ = request(["profile": "dev", "role": "write", "minutes": 30], sandbox: "box")
         let sent = monitor.requests.last
         XCTAssertEqual(sent?.sandbox, "box")
@@ -65,12 +68,12 @@ final class McpAwsToolTests: McpTestCase {
         XCTAssertEqual(sent?.minutes, 30)
     }
 
-    func testMinutesIsOptional() {                                      // R-AWS-7
+    @Test func testMinutesIsOptional() {                                      // R-AWS-7
         _ = request(["profile": "dev", "role": "write"])
         XCTAssertNil(monitor.requests.last?.minutes)
     }
 
-    func testMinutesMustBeAPositiveInteger() {                          // R-AWS-8
+    @Test func testMinutesMustBeAPositiveInteger() {                          // R-AWS-8
         for value in [0, -1, -100] as [Any] {
             XCTAssertTrue(request(["profile": "dev", "role": "write", "minutes": value])?.isError ?? false, "\(value)")
         }
@@ -81,7 +84,7 @@ final class McpAwsToolTests: McpTestCase {
     }
 
     // 指摘 1: 極端に大きい分数で、アプリが落ちない（承認の画面に、出す前に、断る）
-    func testAbsurdlyLargeMinutesAreRejectedBeforeApproval() {           // R-AWS-9
+    @Test func testAbsurdlyLargeMinutesAreRejectedBeforeApproval() {           // R-AWS-9
         for value in [Int.max, Int.max / 2, 10_000_000_000] {
             let reply = request(["profile": "dev", "role": "write", "minutes": value])
             XCTAssertTrue(reply?.isError ?? false, "\(value)")
@@ -89,12 +92,12 @@ final class McpAwsToolTests: McpTestCase {
         XCTAssertEqual(monitor.requests.count, 0)
     }
 
-    func testReasonableLargeMinutesAreAccepted() {                       // R-AWS-10
+    @Test func testReasonableLargeMinutesAreAccepted() {                       // R-AWS-10
         XCTAssertFalse(request(["profile": "dev", "role": "write", "minutes": 1440])?.isError ?? true)
         XCTAssertFalse(request(["profile": "dev", "role": "write", "minutes": 10080])?.isError ?? true)
     }
 
-    func testAnswersAreReturnedAsIs() {                                 // R-AWS-11
+    @Test func testAnswersAreReturnedAsIs() {                                 // R-AWS-11
         monitor.responder = { _ in AwsResponse(allowed: false, message: "ユーザーが、拒否しました") }
         let denied = request(["profile": "dev", "role": "write"])
         XCTAssertEqual(denied?.text, "ユーザーが、拒否しました")
@@ -103,7 +106,7 @@ final class McpAwsToolTests: McpTestCase {
         XCTAssertFalse(request(["profile": "dev", "role": "write"])?.isError ?? true)
     }
 
-    func testTimeoutSaysItIsNotADenial() {                              // R-AWS-12
+    @Test func testTimeoutSaysItIsNotADenial() {                              // R-AWS-12
         writeConfig(#"{ "roles": [ { "name": "readonly", "arn": "arn:aws:iam::123456789012:role/r" } ], "approvalTimeoutSeconds": 1 }"#)
         monitor.responder = { _ in nil }
         let reply = request(["profile": "dev", "role": "readonly"])
@@ -111,10 +114,11 @@ final class McpAwsToolTests: McpTestCase {
         XCTAssertTrue(waitUntil { self.monitor.cancelled.count == 1 })
     }
 
-    func testKeyValuesNeverAppearInReplies() {                          // R-AWS-13
+    @Test func testKeyValuesNeverAppearInReplies() {                          // R-AWS-13
         monitor.responder = { _ in AwsResponse(allowed: true, message: "付与しました") }
         let reply = request(["profile": "dev", "role": "write"])
         XCTAssertFalse(reply?.text.contains("SecretAccessKey") == true)
         XCTAssertFalse(reply?.text.contains("SessionToken") == true)
     }
+}
 }
